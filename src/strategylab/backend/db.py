@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
+from datetime import datetime, timezone
 
 from flask import current_app, g
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+MIGRATION_PATH = Path(__file__).with_name("migrations") / "002_experiments.sql"
 
 
 def connect_database(database_path: str | Path) -> sqlite3.Connection:
@@ -27,9 +29,9 @@ def init_database(database_path: str | Path) -> None:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
         ).fetchone() is not None
 
-        if version not in (0, SCHEMA_VERSION):
+        if version not in (0, 1, SCHEMA_VERSION):
             raise RuntimeError(
-                f"Database schema version {version} is unsupported; expected {SCHEMA_VERSION}. "
+                f"Database schema version {version} is unsupported; expected 1 or {SCHEMA_VERSION}. "
                 "The database was left unchanged."
             )
         if version == 0 and has_user_tables:
@@ -38,10 +40,31 @@ def init_database(database_path: str | Path) -> None:
                 "It was left unchanged."
             )
         if version == SCHEMA_VERSION:
+            connection.execute("UPDATE run_requests SET status = 'interrupted', updated_at = created_at WHERE status = 'running'")
+            connection.commit()
             return
-
-        schema = SCHEMA_PATH.read_text(encoding="utf-8")
-        connection.executescript("BEGIN IMMEDIATE;\n" + schema + f"\nPRAGMA user_version = {SCHEMA_VERSION};\nCOMMIT;")
+        if version == 0:
+            schema = SCHEMA_PATH.read_text(encoding="utf-8")
+            connection.executescript("BEGIN IMMEDIATE;\n" + schema + "\nPRAGMA user_version = 1;\nCOMMIT;")
+            version = 1
+        if version == 1:
+            if existed_before:
+                backup_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                backup_path = path.with_name(f"{path.name}.pre-v2-{backup_stamp}.bak")
+                backup_connection = sqlite3.connect(str(backup_path))
+                try:
+                    connection.backup(backup_connection)
+                except Exception:
+                    backup_connection.close()
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    backup_connection.close()
+            migration = MIGRATION_PATH.read_text(encoding="utf-8")
+            connection.executescript("BEGIN IMMEDIATE;\n" + migration + "\nPRAGMA user_version = 2;\nCOMMIT;")
+        if SCHEMA_VERSION == 2:
+            connection.execute("UPDATE run_requests SET status = 'interrupted', updated_at = created_at WHERE status = 'running'")
+            connection.commit()
     except Exception:
         if connection.in_transaction:
             connection.rollback()

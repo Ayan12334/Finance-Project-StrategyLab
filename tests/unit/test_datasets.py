@@ -108,10 +108,12 @@ def test_real_private_snapshot_preparation_records_counts_units_and_warnings(tmp
     first_index = source_dates.index(selected[0]["date"])
     last_index = source_dates.index(selected[-1]["date"])
     source_close = original["indicators"]["quote"][0]["close"]
+    source_open = original["indicators"]["quote"][0]["open"]
     assert len(context) == 253
     assert selected[0]["date"] == "2020-01-02"
     assert selected[-1]["date"] == "2024-12-31"
     assert selected[0]["close"] == pytest.approx(source_close[first_index] * 0.01)
+    assert selected[0]["open"] == pytest.approx(source_open[first_index] * 0.01)
     assert selected[-1]["close"] == pytest.approx(source_close[last_index] * 0.01)
     assert all(day["date"] < "2020-01-01" for day in context)
     assert manifest["checksums"]["raw_sha256"] == "eb19043a312e469bf472b1e4bdf16538399ae3f8ebe49812603f58d2d4aa5dac"
@@ -241,9 +243,13 @@ def test_dataset_routes_require_session_and_validate_version_and_period(app, cli
     assert catalog.json["datasets"][0]["available_dates"] == ["2020-01-02", "2020-01-06", "2024-12-31"]
     assert clock() == before
     assert client.get("/api/datasets/iitu-lse/2020-2024-v1", headers=headers).status_code == 200
+    metadata = client.get("/api/datasets/iitu-lse/2020-2024-v1", headers=headers).json
+    assert metadata["coverage_start"] == "2020-01-02"
+    assert metadata["coverage_end"] == "2024-12-31"
+    assert metadata["requested_snapshot_period"] == {"start": "2020-01-01", "end": "2024-12-31"}
     prices = client.get("/api/datasets/iitu-lse/2020-2024-v1/prices", headers=headers)
     assert prices.status_code == 200
-    assert prices.json["records"][0] == {"date": "2020-01-02", "close": 1.1}
+    assert prices.json["records"][0] == {"date": "2020-01-02", "open": 1.0, "close": 1.1}
     assert client.get("/api/datasets/iitu-lse/wrong-version", headers=headers).status_code == 409
     assert client.get("/api/datasets/arbitrary/2020-2024-v1", headers=headers).status_code == 404
 
@@ -280,3 +286,4 @@ def test_dashboard_uses_local_chart_and_calendar_assets(client):
     assert "https://cdn." not in body
     for asset in ("plotly-4.3.0.min.js", "flatpickr-4.6.13.min.js", "flatpickr-4.6.13.min.css"):
         assert client.get(f"/static/vendor/{asset}").status_code == 200
+    assert "sendChartToCloud" in (REPOSITORY_ROOT / "src/strategylab/frontend/static/js/price_chart.js").read_text(encoding="utf-8")

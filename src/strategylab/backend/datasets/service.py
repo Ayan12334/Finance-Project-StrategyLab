@@ -40,6 +40,9 @@ class LoadedDataset:
     coverage_end: str
     records: tuple[dict[str, Any], ...]
     warnings: int
+    snapshot_id: str
+    requested_start: str
+    requested_end: str
 
     @property
     def available_dates(self) -> tuple[str, ...]:
@@ -49,11 +52,16 @@ class LoadedDataset:
         return {
             "dataset_id": self.dataset_id,
             "version": self.version,
+            "snapshot_id": self.snapshot_id,
             "name": "iShares S&P 500 Information Technology Sector UCITS ETF (IITU.L)",
             "coverage_start": self.coverage_start,
             "coverage_end": self.coverage_end,
             "first_trading_date": self.records[0]["date"],
             "last_trading_date": self.records[-1]["date"],
+            "requested_snapshot_period": {
+                "start": self.requested_start,
+                "end": self.requested_end,
+            },
             "trading_record_count": len(self.records),
             "available_dates": list(self.available_dates),
             "currency": self.currency,
@@ -159,7 +167,7 @@ def load_dataset_files(directory: Path) -> LoadedDataset:
         if row["selectable"]:
             if trading_date < date(2020, 1, 1) or trading_date > date(2024, 12, 31):
                 raise DatasetUnavailableError("Context records cannot be marked selectable.")
-            selectable.append({"date": row["date"], "close": float(row["close"])})
+            selectable.append({"date": row["date"], "open": float(row["open"]), "close": float(row["close"])})
             if row["high"] is not None and row["low"] is not None and (
                 row["high"] + 1e-8 < max(row["open"], row["close"])
                 or row["low"] - 1e-8 > min(row["open"], row["close"])
@@ -180,10 +188,15 @@ def load_dataset_files(directory: Path) -> LoadedDataset:
         dataset_id=expected_id,
         version=expected_version,
         currency="GBP",
-        coverage_start=manifest["selectable_period"]["start"],
-        coverage_end=manifest["selectable_period"]["end"],
+        coverage_start=selectable[0]["date"],
+        coverage_end=selectable[-1]["date"],
         records=tuple(selectable),
         warnings=int(manifest.get("validation", {}).get("high_low_bound_warning_count", 0)),
+        snapshot_id=hashlib.sha256(
+            f"{checksums['raw_sha256']}:{checksums['prepared_sha256']}".encode("ascii")
+        ).hexdigest(),
+        requested_start=manifest["selectable_period"]["start"],
+        requested_end=manifest["selectable_period"]["end"],
     )
 
 

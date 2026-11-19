@@ -2,7 +2,7 @@ const CHART_COLOUR = "#5f9cf7";
 
 let resize_observer = null;
 
-export function render_price_chart(element, records, saved_viewport = null, on_viewport_change = () => {}) {
+export function render_price_chart(element, records, saved_viewport = null, on_viewport_change = () => {}, purchase_marker = null) {
   const dates = records.map((record) => record.date);
   const closes = records.map((record) => record.close);
   const base = Math.min(...closes) * 0.97;
@@ -31,6 +31,21 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       showlegend: false,
     },
   ];
+  if (purchase_marker) {
+    const quantity_display = Number(purchase_marker.quantity).toFixed(8).replace(/0+$/, "").replace(/\.$/, "");
+    const displayed_quantity = Number(purchase_marker.quantity) > 0 && Number(quantity_display) === 0 ? "< 0.000000005" : quantity_display;
+    data.push({
+      x: [purchase_marker.execution_date],
+      y: [purchase_marker.execution_price],
+      type: "scatter",
+      mode: "markers",
+      marker: { color: "#55d28a", size: 13, symbol: "triangle-up", line: { color: "#102418", width: 1 } },
+      name: "Buy",
+      hovertemplate: "%{x|%d %b %Y}<br>Buy<br>Quantity: %{customdata[0]}<br>Opening price: £%{y:.6f}<br>Transaction value: £%{customdata[1]:.2f}<br>Fee: £%{customdata[2]:.2f}<extra></extra>",
+      customdata: [[displayed_quantity, purchase_marker.transaction_value, purchase_marker.fee]],
+      showlegend: true,
+    });
+  }
   const layout = {
     autosize: true,
     paper_bgcolor: "#141b16",
@@ -61,7 +76,7 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
     responsive: true,
     scrollZoom: true,
     displaylogo: false,
-    modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d"],
+    modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "sendChartToCloud"],
     toImageButtonOptions: { format: "png", filename: "iitu-closing-price" },
   };
 

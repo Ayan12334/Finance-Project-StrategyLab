@@ -1,6 +1,6 @@
 # Finance-Project-StrategyLab
 
-StrategyLab is a local final-year Computer Science project about finance. Stage 2 adds a fixed private IITU historical dataset, an interactive closing-price chart and valid trading-date selection to the Stage 1 account/session foundation.
+StrategyLab is a local final-year Computer Science project about finance. Stage 3 adds a single buy-and-hold historical experiment to the Stage 1 account/session foundation and Stage 2 fixed private IITU dataset and chart.
 
 ## Requirements
 
@@ -46,9 +46,15 @@ Run unit tests (terminal only):
 
 Browser tests under `tests/browser` are not part of Stage 2 verification. Chart rendering, interactions and workspace restoration remain pending manual checks in installed Google Chrome.
 
+## Stage 3 buy-and-hold model
+
+Select a name, a positive GBP starting balance, a buy allocation from above 0% through 100%, and a valid IITU trading-date interval. The app makes one fractional-share purchase at the first selected record's provider-returned opening price, charges a fixed 0% fee, leaves the unallocated cash uninvested, and values retained shares at each selected close. It does not liquidate holdings, model spread/slippage, or evaluate transaction-cost sensitivity. The first selected day's portfolio return is measured from starting cash; daily volatility is population standard deviation (ddof=0). Saved results are immutable apart from renaming and remain readable without the source market files.
+
+SQLite schema version 2 adds experiment history while preserving existing accounts and sessions. A version-1 database is backed up privately under `instance/` before the transactional migration. If a calculation succeeds but saving fails, its output is retained in process memory for up to 15 minutes, with a limit of 16 pending outputs; it is lost earlier if the server restarts or that cache fills. The app never silently recalculates an expired output.
+
 ## Stage boundaries
 
-The dashboard displays the fixed local IITU daily closing-price series and lets the user select two actual trading dates. Strategy forms, calculations, experiment history and results remain deferred. Test and Compare explain that strategy testing will be added in a later stage once IITU is selected. The AI-creation button opens a blank same-document view and makes no model request. The guide describes future strategy rules without running them.
+The dashboard displays the fixed local IITU daily closing-price series and lets the user select actual trading dates. Buy and hold can be run, saved, reopened and renamed/deleted through account-owned history. Moving-average crossover execution, comparisons, AI explanations, strategy creation, other datasets, and live data remain deferred. The AI-creation button opens a blank same-document view and makes no model request. The guide describes future strategy rules without running them.
 
 Stage 1 implements registration and login, case-sensitive email identity, hashed passwords, per-tab server sessions with 30-minute idle expiry and same-account logout. A new navigation does not restore a copied `sessionStorage` credential; an authenticated reload must reacquire tab ownership and pass server validation.
 

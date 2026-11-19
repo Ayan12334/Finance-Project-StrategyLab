@@ -92,23 +92,25 @@
           </div>
           <button id="clear-history-filters" class="text-button" type="button">Clear filters</button>
           <p id="empty-history" class="empty-history">No saved experiments yet</p>
+          <ul id="history-list" class="history-list"></ul>
         </aside>
 
         <section class="dashboard-main" aria-label="Dashboard">
           <button id="toggle-history" class="sidebar-toggle" type="button" aria-expanded="false" aria-controls="history-sidebar">☰ <span>Experiment history</span></button>
+          <div id="price-workspace">
           <div class="action-row">
             <button id="test-strategy" class="action-card" type="button">Test a strategy</button>
             <button id="compare-strategies" class="action-card" type="button">Compare strategies</button>
             <button id="create-ai-strategy" class="action-card" type="button">Create a strategy with AI</button>
           </div>
           <div class="chart-toolbar">
-            <h1>Enter the experiment name</h1>
+            <h1 id="chart-experiment-title">Enter the experiment name</h1>
             <div class="toolbar-actions">
               <label class="etf-select">Available ETFs
               <select id="available-etfs" aria-label="Available ETFs" disabled><option value="">Loading available ETFs…</option></select>
               </label>
-              <button class="button button-secondary" type="button" disabled>Rename</button>
-              <button class="button button-secondary" type="button" disabled>View results</button>
+              <button id="chart-rename" class="button button-secondary" type="button" disabled>Rename</button>
+              <button id="chart-view-results" class="button button-secondary" type="button" disabled>View results</button>
             </div>
           </div>
           <div id="dataset-status" class="dataset-status" role="status" hidden></div>
@@ -136,6 +138,43 @@
             <p class="dataset-caveat">Historical closing prices in GBP. No live prices or performance results are shown.</p>
           </section>
           <p id="dashboard-note" class="dashboard-note">The fixed local IITU dataset is being checked.</p>
+          </div>
+
+          <section id="setup-workspace" class="experiment-workspace" hidden>
+            <div class="experiment-heading"><div><button id="setup-back" class="text-button" type="button">← Back to price chart</button><h1>Test a strategy</h1></div><button id="compare-from-setup" class="button button-secondary" type="button">Compare strategies</button></div>
+            <form id="experiment-form" novalidate>
+              <label for="experiment-name">Experiment name</label>
+              <input id="experiment-name" maxlength="100" autocomplete="off" required>
+              <p class="field-help">Maximum 100 characters. Names must be unique within your account.</p>
+              <div class="setup-grid">
+                <label>Dataset<input id="setup-dataset" readonly></label>
+                <label>Dataset version<input id="setup-version" readonly></label>
+                <label>Start date<input id="setup-start" readonly></label>
+                <label>End date<input id="setup-end" readonly></label>
+                <label for="starting-balance">Starting balance (GBP)<input id="starting-balance" inputmode="decimal" type="number" min="0.01" step="any" required></label>
+                <label for="strategy-select">Strategy<select id="strategy-select"><option value="buy_and_hold">Buy and hold only</option></select></label>
+                <label for="buy-percentage">Buy percentage<input id="buy-percentage" inputmode="decimal" type="number" min="0.0000001" max="100" step="any" required></label>
+                <label>Transaction fee<input value="0% (fixed)" readonly></label>
+              </div>
+              <p class="setup-caveat">The purchase uses the first selected trading day’s provider-returned opening price. Holdings remain unsold and are valued at each selected closing price. Cash not allocated to the purchase remains uninvested. Spread and slippage are not modelled.</p>
+              <div class="button-row"><button id="run-experiment" class="button button-primary" type="submit" disabled>Run experiment</button><button id="setup-cancel" class="button button-danger" type="button">Cancel setup</button></div>
+            </form>
+            <div id="run-progress" class="run-progress" role="status" hidden>Computing your experiment. Please wait.</div>
+            <p id="setup-error" class="dataset-status" role="status" hidden></p>
+          </section>
+
+          <section id="results-workspace" class="experiment-workspace" hidden>
+            <div class="results-heading"><div><h1 id="results-name"></h1><p id="results-state" class="dataset-status" hidden></p></div><div class="results-actions"><button id="results-rename" class="button button-secondary" type="button">Rename</button><button id="results-back-chart" class="button button-secondary" type="button">Back to price chart</button><button class="button button-secondary" type="button" disabled>Explain results — Coming later</button></div></div>
+            <p id="results-summary" class="dataset-summary"></p>
+            <p class="results-limitation">This is a historical calculation for the selected dataset and period, not a recommendation or a promise of future profit. The ending value includes unrealised price changes. The initial purchase uses the provider-returned opening price; spread and slippage are not modelled.</p>
+            <div class="table-wrap"><table class="results-table"><thead><tr><th>Measure and explanation</th><th>Strategy A — Buy and hold</th></tr></thead><tbody id="metrics-rows"></tbody></table></div>
+            <div class="results-chart-heading"><h2>Investment value (GBP)</h2><label><input id="strategy-line-visible" type="checkbox" checked> Show strategy line</label></div>
+            <div id="investment-chart" class="price-chart investment-chart" aria-label="Investment value over time"></div>
+            <h2>Strategy A transactions</h2>
+            <div class="table-wrap"><table class="results-table transactions-table"><thead><tr><th>Execution date</th><th>Action</th><th>Quantity</th><th>Execution price</th><th>Transaction value before fee</th><th>Fee</th></tr></thead><tbody id="transaction-rows"></tbody></table></div>
+            <button id="retry-save" class="button button-primary" type="button" hidden>Retry saving</button>
+            <p id="unsaved-retention" class="field-help" hidden></p>
+          </section>
         </section>
       </div>
     </main>
@@ -169,6 +208,18 @@
       <button id="confirm-cancel" class="button button-danger" type="button">Cancel</button>
       <button id="confirm-accept" class="button button-primary" type="button">Confirm</button>
     </div>
+  </dialog>
+  <dialog id="rename-dialog" class="message-dialog" aria-labelledby="rename-title">
+    <h2 id="rename-title">Rename experiment</h2>
+    <label for="rename-input">Experiment name</label>
+    <input id="rename-input" maxlength="100" autocomplete="off">
+    <p id="rename-error" class="field-error" role="status"></p>
+    <div class="button-row dialog-actions"><button id="rename-cancel" class="button button-danger" type="button">Cancel</button><button id="rename-confirm" class="button button-primary" type="button">Confirm</button></div>
+  </dialog>
+  <dialog id="experiment-confirm-dialog" class="message-dialog" aria-labelledby="experiment-confirm-title">
+    <h2 id="experiment-confirm-title">Confirm action</h2>
+    <p id="experiment-confirm-text"></p>
+    <div class="button-row dialog-actions"><button id="experiment-confirm-cancel" class="button button-danger" type="button">Cancel</button><button id="experiment-confirm-accept" class="button button-primary" type="button">Confirm</button></div>
   </dialog>
 </body>
 </html>

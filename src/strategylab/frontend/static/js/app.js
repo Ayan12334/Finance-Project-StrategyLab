@@ -1,5 +1,6 @@
 import { ApiError, get_json, send_json } from "./api.js";
 import { dataset_workspace_fields, on_dashboard_visible, reset_dataset_workspace, start_dataset_ui, stop_dataset_ui } from "./dataset_ui.js";
+import { confirm_experiment_navigation, start_experiment_ui, stop_experiment_ui } from "./experiment_ui.js";
 import {
   TOKEN_KEY,
   WORKSPACE_KEY,
@@ -135,6 +136,7 @@ function show_application(route = "dashboard") {
     const token = active_token;
     const generation = lifecycle_generation;
     start_dataset_ui(token, () => is_current_session(token, generation));
+    start_experiment_ui(token, () => is_current_session(token, generation));
     on_dashboard_visible();
   }
 }
@@ -413,6 +415,7 @@ async function revalidate_session(options = {}) {
 
 function teardown_authenticated_lifecycle() {
   stop_dataset_ui();
+  stop_experiment_ui();
   if (lifecycle_installed) {
     setup_authenticated_lifecycle.remove_listeners?.();
     lifecycle_installed = false;
@@ -529,17 +532,31 @@ function wire_navigation() {
       const route = link.dataset.route;
       if (route === "register" && !active_token) navigate("register");
       else if (route === "login" && !active_token) navigate("login");
-      else if (route === "guide" || route === "dashboard") navigate(route);
+      else if (route === "guide" || route === "dashboard") {
+        if (route === "guide") void confirm_experiment_navigation(route).then((accepted) => { if (accepted) navigate(route); });
+        else navigate(route);
+      }
     });
   });
   window.addEventListener("popstate", () => {
+    if (document.body.classList.contains("experiment-running")) {
+      history.replaceState({ strategylab_view: "dashboard" }, "", "/dashboard");
+      show_message("Please wait until the experiment finishes.");
+      return;
+    }
     const route = route_from_location();
     if (!active_token) {
       show_auth(route === "register" ? "register" : "login");
       return;
     }
-    if (route === "blank" && is_tab_owner()) {
-      render_route(route);
+    if ((route === "blank" || route === "guide") && is_tab_owner()) {
+      void confirm_experiment_navigation(route).then((accepted) => {
+        if (accepted) render_route(route);
+        else {
+          history.replaceState({ strategylab_view: "dashboard" }, "", "/dashboard");
+          render_route("dashboard");
+        }
+      });
       return;
     }
     show_checking_state();
@@ -582,13 +599,23 @@ function wire_dashboard() {
     update_empty_history();
     save_workspace(current_workspace());
   });
-  for (const selector of ["#test-strategy", "#compare-strategies"]) {
-    document.querySelector(selector).addEventListener("click", () => {
-      const selected = document.querySelector("#available-etfs").value;
-      show_message(selected ? "Strategy testing will be added in the next stage." : "Select an ETF first.");
-    });
-  }
-  document.querySelector("#create-ai-strategy").addEventListener("click", () => navigate("blank"));
+  document.querySelector("#compare-strategies").addEventListener("click", () => {
+    const selected = document.querySelector("#available-etfs").value;
+    show_message(selected ? "Comparison testing will be added in a later stage. Your current setup has been kept." : "Select an ETF first.");
+  });
+  document.querySelector("#create-ai-strategy").addEventListener("click", async () => {
+    if (await confirm_experiment_navigation("blank")) navigate("blank");
+  });
+  document.addEventListener("strategylab:run-state", (event) => {
+    document.querySelectorAll("[data-route]").forEach((link) => { link.setAttribute("aria-disabled", String(event.detail.running)); });
+  });
+  document.addEventListener("click", (event) => {
+    if (!document.body.classList.contains("experiment-running")) return;
+    if (event.target.closest("[data-route], #toggle-history")) {
+      event.preventDefault();
+      show_message("Please wait until the experiment finishes.");
+    }
+  }, true);
 }
 
 function wire_forms() {

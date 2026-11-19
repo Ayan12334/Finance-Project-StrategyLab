@@ -36,6 +36,9 @@ let start_picker = null;
 let end_picker = null;
 let load_controller = null;
 let period_controller = null;
+let purchase_marker = null;
+let saved_chart = false;
+let saved_chart_generation = 0;
 
 function is_current(generation) {
   return generation === request_generation && Boolean(token) && is_session_current();
@@ -77,24 +80,30 @@ export function dataset_workspace_fields() {
   return { dataset: workspace.dataset || null };
 }
 
-export function reset_dataset_workspace() {
+export function reset_dataset_workspace(preserve_catalog = false) {
   request_generation += 1;
+  saved_chart_generation += 1;
   validation_generation += 1;
   load_controller?.abort();
   period_controller?.abort();
   selected_dataset = null;
+  purchase_marker = null;
+  saved_chart = false;
   valid_period = null;
   viewport = null;
   metadata = null;
   records = null;
-  catalog = null;
+  if (!preserve_catalog) catalog = null;
   if (start_picker) start_picker.destroy();
   if (end_picker) end_picker.destroy();
   start_picker = null;
   end_picker = null;
   selectors.select.value = "";
+  selectors.select.disabled = !catalog;
   selectors.start.value = "";
   selectors.end.value = "";
+  selectors.start.readOnly = false;
+  selectors.end.readOnly = false;
   set_error("");
   show_status("");
   set_loading(false);
@@ -104,6 +113,7 @@ export function reset_dataset_workspace() {
 
 export function stop_dataset_ui() {
   request_generation += 1;
+  saved_chart_generation += 1;
   validation_generation += 1;
   load_controller?.abort();
   period_controller?.abort();
@@ -163,12 +173,12 @@ function draw_chart() {
   void render_price_chart(selectors.chart, records, viewport, (next_viewport) => {
     viewport = next_viewport;
     save_state();
-  }).catch(() => {
+  }, purchase_marker).catch(() => {
     if (selected_dataset && is_session_current()) show_status("The chart could not be drawn. Retry loading this dataset.", true);
   });
 }
 
-async function load_selected_dataset(saved_state = null) {
+async function load_selected_dataset(saved_state = null, parent_is_current = () => true) {
   if (!token || !catalog) return;
   const generation = ++request_generation;
   load_controller?.abort();
@@ -180,12 +190,14 @@ async function load_selected_dataset(saved_state = null) {
   set_error("");
   show_status("");
   selected_dataset = { dataset_id: DATASET_ID, version: DATASET_VERSION };
+  purchase_marker = null;
+  saved_chart = false;
   metadata = item;
   viewport = saved_state?.viewport || null;
   set_loading(true);
   try {
     const response = await get_json(`/api/datasets/${DATASET_ID}/${DATASET_VERSION}/prices`, token, signal);
-    if (!is_current(generation)) return;
+    if (!is_current(generation) || !parent_is_current()) return;
     if (response.dataset_id !== DATASET_ID || response.version !== DATASET_VERSION || response.currency !== "GBP") {
       throw new ApiError("Dataset version or currency did not match the selected IITU version.");
     }
@@ -203,7 +215,7 @@ async function load_selected_dataset(saved_state = null) {
         end_date: proposed_end || metadata.last_trading_date,
       }, token, false, signal);
     } catch (error) {
-      if (!is_current(generation)) return;
+      if (!is_current(generation) || !parent_is_current()) return;
       const has_saved_dates = Boolean(saved_state?.start_date || saved_state?.end_date);
       if (!has_saved_dates || !(error instanceof ApiError) || error.status !== 400) throw error;
       if (saved_state?.start_date || saved_state?.end_date) {
@@ -213,18 +225,25 @@ async function load_selected_dataset(saved_state = null) {
         start_date: metadata.first_trading_date,
         end_date: metadata.last_trading_date,
       }, token, false, signal);
+      if (!is_current(generation) || !parent_is_current()) return;
       viewport = null;
     }
-    if (!is_current(generation)) return;
+    if (!is_current(generation) || !parent_is_current()) return;
     valid_period = first_period;
     restore_valid_inputs();
     selectors.select.value = `${DATASET_ID}|${DATASET_VERSION}`;
+    selectors.select.disabled = false;
+    selectors.start.readOnly = false;
+    selectors.end.readOnly = false;
+    selectors.start.disabled = false;
+    selectors.end.disabled = false;
     set_loading(false);
     set_period_summary(valid_period);
     draw_chart();
     save_state();
+    document.dispatchEvent(new CustomEvent("strategylab:dataset-ready"));
   } catch (error) {
-    if (!is_current(generation)) return;
+    if (!is_current(generation) || !parent_is_current()) return;
     selected_dataset = null;
     metadata = null;
     records = null;
@@ -241,7 +260,7 @@ async function load_selected_dataset(saved_state = null) {
   }
 }
 
-async function load_catalog(restore_saved = true) {
+async function load_catalog(restore_saved = true, parent_is_current = () => true) {
   if (!token) return;
   const generation = ++request_generation;
   load_controller?.abort();
@@ -252,7 +271,7 @@ async function load_catalog(restore_saved = true) {
   selectors.select.innerHTML = '<option value="">Loading available ETFs…</option>';
   try {
     const response = await get_json("/api/datasets", token, signal);
-    if (!is_current(generation)) return;
+    if (!is_current(generation) || !parent_is_current()) return;
     catalog = response.datasets;
     selectors.select.replaceChildren(new Option("Select an ETF", ""));
     const iitu = catalog.find((item) => item.dataset_id === DATASET_ID);
@@ -274,14 +293,14 @@ async function load_catalog(restore_saved = true) {
       const saved_dataset = stored_workspace().dataset;
       if (saved_dataset?.id) {
         if (saved_dataset.id === DATASET_ID && saved_dataset.version === iitu.version) {
-          await load_selected_dataset(saved_dataset);
+          await load_selected_dataset(saved_dataset, parent_is_current);
         } else {
           show_status("The saved dataset version is unavailable. Select IITU again to reset and continue.");
         }
       }
     }
   } catch (error) {
-    if (!is_current(generation)) return;
+    if (!is_current(generation) || !parent_is_current()) return;
     selectors.select.replaceChildren(new Option("IITU — Dataset unavailable", ""));
     selectors.select.disabled = true;
     selectors.note.textContent = "The configured local IITU dataset could not be loaded.";
@@ -291,7 +310,7 @@ async function load_catalog(restore_saved = true) {
 }
 
 async function attempt_period(field, value) {
-  if (!selected_dataset || !valid_period || !metadata) return;
+  if (!selected_dataset || !valid_period || !metadata || saved_chart) return;
   const available = new Set(metadata.available_dates);
   if (!available.has(value)) {
     restore_valid_inputs();
@@ -347,6 +366,73 @@ export function start_dataset_ui(session_token, session_is_current) {
     void reset_chart_view(selectors.chart);
   };
   void load_catalog(true);
+}
+
+export async function show_saved_price_chart(experiment, operation_is_current = () => true) {
+  if (!token || !is_session_current()) throw new ApiError("Your session is no longer active.", 401);
+  if (!operation_is_current()) return;
+  const generation = ++saved_chart_generation;
+  const session_token = token;
+  const still_current = () => generation === saved_chart_generation
+    && token === session_token && Boolean(is_session_current()) && operation_is_current();
+  await load_catalog(false, still_current);
+  if (!still_current()) return;
+  if (!catalog?.some((item) => item.dataset_id === experiment.dataset_id && item.version === experiment.dataset_version && item.available)) {
+    throw new ApiError("The original dataset version is unavailable. Saved results remain available.", 503);
+  }
+  await load_selected_dataset({ start_date: experiment.start_date, end_date: experiment.end_date }, still_current);
+  if (!still_current()) return;
+  if (!records || !valid_period || valid_period.start_date !== experiment.start_date || valid_period.end_date !== experiment.end_date) {
+    throw new ApiError("The saved chart period could not be restored.", 503);
+  }
+  purchase_marker = experiment.transactions?.find((item) => item.action === "buy") || null;
+  saved_chart = true;
+  selectors.start.readOnly = true;
+  selectors.end.readOnly = true;
+  selectors.start.disabled = true;
+  selectors.end.disabled = true;
+  selectors.select.disabled = true;
+  set_period_summary(valid_period);
+  draw_chart();
+}
+
+export function prepare_fresh_setup(experiment) {
+  saved_chart_generation += 1;
+  saved_chart = false;
+  purchase_marker = null;
+  selectors.start.readOnly = false;
+  selectors.end.readOnly = false;
+  selectors.start.disabled = false;
+  selectors.end.disabled = false;
+  selectors.select.disabled = false;
+  if (experiment && selected_dataset?.dataset_id === experiment.dataset_id && selected_dataset?.version === experiment.dataset_version && records) {
+    valid_period = {
+      dataset_id: experiment.dataset_id,
+      version: experiment.dataset_version,
+      start_date: experiment.start_date,
+      end_date: experiment.end_date,
+      trading_record_count: records.filter((item) => item.date >= experiment.start_date && item.date <= experiment.end_date).length,
+      currency: "GBP",
+    };
+    restore_valid_inputs();
+    set_period_summary(valid_period);
+    draw_chart();
+    save_state();
+  }
+}
+
+export function set_chart_experiment_title(title) {
+  document.querySelector("#chart-experiment-title").textContent = title || "Enter the experiment name";
+}
+
+export function dataset_selection() {
+  if (!selected_dataset || !valid_period || !metadata) return null;
+  return {
+    dataset_id: selected_dataset.dataset_id,
+    dataset_version: selected_dataset.version,
+    start_date: valid_period.start_date,
+    end_date: valid_period.end_date,
+  };
 }
 
 export function on_dashboard_visible() {

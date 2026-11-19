@@ -9,6 +9,8 @@ from strategylab.backend.accounts.routes import accounts_blueprint
 from strategylab.backend.datasets.routes import datasets_blueprint
 from strategylab.backend.datasets.service import DatasetRegistry
 from strategylab.backend.db import init_database
+from strategylab.backend.experiments.routes import experiments_blueprint
+from strategylab.backend.experiments.services import RunOutputCache
 from strategylab.config import Config
 from strategylab.frontend.routes import frontend_blueprint
 
@@ -33,8 +35,10 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     app.register_blueprint(accounts_blueprint)
     app.register_blueprint(datasets_blueprint)
+    app.register_blueprint(experiments_blueprint)
     app.register_blueprint(frontend_blueprint)
     app.extensions["dataset_registry"] = DatasetRegistry()
+    app.extensions["experiment_output_cache"] = RunOutputCache()
 
     @app.errorhandler(RequestEntityTooLarge)
     def handle_oversized_request(_error):
