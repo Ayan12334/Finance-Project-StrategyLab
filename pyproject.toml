@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strategylab"
+version = "0.1.0"
+description = "A staged local foundation for a finance strategy research project."
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = ["Flask==3.1.3"]
+
+[project.optional-dependencies]
+test = ["pytest==9.2.0", "playwright==1.65.2"]
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+strategylab = ["backend/schema.sql", "frontend/templates/*.html", "frontend/static/css/*.css", "frontend/static/js/*.js"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

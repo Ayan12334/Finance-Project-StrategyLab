@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>StrategyLab</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/strategylab.css') }}">
+  <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+</head>
+<body>
+  <div id="startup-state" class="startup-state" role="status">Opening StrategyLab…</div>
+
+  <main id="auth-root" class="auth-root" hidden>
+    <section id="login-view" class="auth-card" aria-labelledby="login-heading" hidden>
+      <div class="notice-box">If you don't have an account, register <a href="/register" data-route="register">here</a>!</div>
+      <h1 id="login-heading">Login</h1>
+      <p id="auth-message" class="auth-message" role="status" hidden></p>
+      <form id="login-form" novalidate>
+        <label for="login-email">Enter email</label>
+        <input id="login-email" name="email" type="text" inputmode="email" autocomplete="username" required>
+        <label for="login-password">Enter password</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" required>
+        <button class="button button-primary auth-submit" type="submit">Enter</button>
+      </form>
+    </section>
+
+    <section id="register-view" class="auth-card" aria-labelledby="register-heading" hidden>
+      <h1 id="register-heading">Register</h1>
+      <form id="register-form" novalidate>
+        <label for="register-email">Enter email</label>
+        <input id="register-email" name="email" type="text" inputmode="email" autocomplete="username" required>
+        <label for="register-password">Enter password</label>
+        <input id="register-password" name="password" type="password" autocomplete="new-password" required>
+        <label for="register-confirmation">Re-enter password</label>
+        <input id="register-confirmation" name="confirmation" type="password" autocomplete="new-password" required>
+        <div class="button-row">
+          <button class="button button-primary" type="submit">Register</button>
+          <button class="button button-secondary" type="button" data-route="login">Go to login page</button>
+        </div>
+      </form>
+    </section>
+    <section id="session-recovery" class="auth-card recovery-card" hidden>
+      <h1>Session check needed</h1>
+      <p id="recovery-message">StrategyLab could not confirm this tab's session. Your saved tab state has been kept.</p>
+      <button id="retry-session" class="button button-primary" type="button">Retry</button>
+    </section>
+  </main>
+
+  <div id="application-root" hidden>
+    <p id="session-network-message" class="session-network-message" role="status" hidden></p>
+    <header class="topbar">
+      <a class="brand" href="/dashboard" data-route="dashboard">StrategyLab</a>
+      <nav class="main-nav" aria-label="Main navigation">
+        <a href="/dashboard" data-route="dashboard">Dashboard</a>
+        <a href="/strategy-guide" data-route="guide">Strategy guide</a>
+      </nav>
+      <details class="profile-menu">
+      <summary><span class="person-icon" aria-hidden="true"></span><span>Profile</span></summary>
+        <div class="profile-dropdown">
+          <button type="button" disabled>My strategies <span>Coming later</span></button>
+          <button id="logout-button" type="button">Log out</button>
+        </div>
+      </details>
+    </header>
+
+    <main id="dashboard-view" class="workspace" hidden>
+      <div class="dashboard-layout">
+        <aside id="history-sidebar" class="history-sidebar" aria-label="Experiment history" hidden>
+          <label for="history-search">Search</label>
+          <input id="history-search" type="search" placeholder="Search experiments" autocomplete="off">
+          <div class="sidebar-selects">
+            <label>Filters
+              <select id="history-filter" aria-label="Filters">
+                <option value="all">All experiments</option>
+                <option value="etf">ETF (none installed)</option>
+                <option value="single">Single strategy</option>
+                <option value="comparison">Comparison</option>
+              </select>
+            </label>
+            <label>Sort
+              <select id="history-sort" aria-label="Sort">
+                <option value="newest">Newest</option>
+                <option value="oldest">Oldest</option>
+                <option value="name-asc">Name A–Z</option>
+                <option value="name-desc">Name Z–A</option>
+              </select>
+            </label>
+          </div>
+          <button id="clear-history-filters" class="text-button" type="button">Clear filters</button>
+          <p id="empty-history" class="empty-history">No saved experiments yet</p>
+        </aside>
+
+        <section class="dashboard-main" aria-label="Dashboard">
+          <button id="toggle-history" class="sidebar-toggle" type="button" aria-expanded="false" aria-controls="history-sidebar">☰ <span>Experiment history</span></button>
+          <div class="action-row">
+            <button id="test-strategy" class="action-card" type="button">Test a strategy</button>
+            <button id="compare-strategies" class="action-card" type="button">Compare strategies</button>
+            <button id="create-ai-strategy" class="action-card" type="button">Create a strategy with AI</button>
+          </div>
+          <div class="chart-toolbar">
+            <h1>Enter the experiment name</h1>
+            <div class="toolbar-actions">
+              <label class="etf-select">Available ETFs
+                <select disabled aria-label="Available ETFs"><option>No datasets installed</option></select>
+              </label>
+              <button class="button button-secondary" type="button" disabled>Rename</button>
+              <button class="button button-secondary" type="button" disabled>View results</button>
+            </div>
+          </div>
+          <div class="chart-placeholder" role="img" aria-label="Empty price chart">
+            <span>Select an ETF to begin</span>
+          </div>
+          <p class="dashboard-note">No financial data is included in Stage 1.</p>
+        </section>
+      </div>
+    </main>
+
+    <main id="guide-view" class="content-page" hidden>
+      <h1>Strategy guide</h1>
+      <section class="guide-card">
+        <h2>Buy and hold</h2>
+        <p>Invest the selected share of available cash at the first selected trading day's opening price. Keep the shares through the period and value them at the final closing price.</p>
+        <h2>Simple moving-average crossover</h2>
+        <p>A short average follows recent closing prices more closely than a long average. An upward crossover can signal a buy; a downward crossover can signal a sale. Decisions based on a close execute at the next available opening.</p>
+        <h2>Average lengths</h2>
+        <p>The short and long lengths count trading records, not calendar days. The short length must be lower than the long length. These settings are part of the later simulation stage.</p>
+        <h2>Example</h2>
+        <p>With a short length of 10 and a long length of 30, the short average uses the latest 10 closes while the long average uses the latest 30. A crossing only describes past prices; it does not predict a future return.</p>
+        <h2>Limitations</h2>
+        <p>Historical examples cannot guarantee future performance. Results depend on data quality, chosen dates, execution assumptions and fees. StrategyLab does not place real trades.</p>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="message-dialog" class="message-dialog" aria-labelledby="message-title">
+    <h2 id="message-title">Message</h2>
+    <p id="message-text"></p>
+    <button id="dismiss-message" class="button button-primary" type="button">Close</button>
+  </dialog>
+  <dialog id="confirm-dialog" class="message-dialog" aria-labelledby="confirm-title">
+    <h2 id="confirm-title">Confirm action</h2>
+    <p id="confirm-text"></p>
+    <div class="button-row dialog-actions">
+      <button id="confirm-cancel" class="button button-danger" type="button">Cancel</button>
+      <button id="confirm-accept" class="button button-primary" type="button">Confirm</button>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,21 @@
+# Local Python environments and build output
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Local database and runtime state
+/instance/
+*.sqlite
+*.sqlite3
+*.db
+.env
+
+# Test and browser output
+.pytest_cache/
+playwright-report/
+test-results/
+screenshots/
