@@ -5,7 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
   <title>StrategyLab</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='vendor/flatpickr-4.6.13.min.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/strategylab.css') }}">
+  <script src="{{ url_for('static', filename='vendor/plotly-4.3.0.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='vendor/flatpickr-4.6.13.min.js') }}"></script>
   <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
 </head>
 <body>
@@ -73,7 +76,7 @@
             <label>Filters
               <select id="history-filter" aria-label="Filters">
                 <option value="all">All experiments</option>
-                <option value="etf">ETF (none installed)</option>
+                <option value="etf">ETF</option>
                 <option value="single">Single strategy</option>
                 <option value="comparison">Comparison</option>
               </select>
@@ -102,16 +105,37 @@
             <h1>Enter the experiment name</h1>
             <div class="toolbar-actions">
               <label class="etf-select">Available ETFs
-                <select disabled aria-label="Available ETFs"><option>No datasets installed</option></select>
+              <select id="available-etfs" aria-label="Available ETFs" disabled><option value="">Loading available ETFs…</option></select>
               </label>
               <button class="button button-secondary" type="button" disabled>Rename</button>
               <button class="button button-secondary" type="button" disabled>View results</button>
             </div>
           </div>
-          <div class="chart-placeholder" role="img" aria-label="Empty price chart">
+          <div id="dataset-status" class="dataset-status" role="status" hidden></div>
+          <button id="retry-dataset" class="button button-secondary retry-dataset" type="button" hidden>Retry</button>
+          <div id="chart-empty" class="chart-placeholder" role="img" aria-label="Empty price chart">
             <span>Select an ETF to begin</span>
           </div>
-          <p class="dashboard-note">No financial data is included in Stage 1.</p>
+          <div id="chart-loading" class="chart-placeholder" role="status" hidden>Loading IITU historical data…</div>
+          <div id="price-chart" class="price-chart" aria-label="IITU closing price chart" hidden></div>
+          <section id="dataset-controls" class="dataset-details" aria-label="Dataset and date selection" hidden>
+            <div class="date-controls">
+              <label for="start-date">Start date
+                <input id="start-date" type="text" inputmode="numeric" autocomplete="off" placeholder="YYYY-MM-DD" aria-describedby="start-date-error">
+                <span id="start-date-error" class="field-error" role="status"></span>
+              </label>
+              <label for="end-date">End date
+                <input id="end-date" type="text" inputmode="numeric" autocomplete="off" placeholder="YYYY-MM-DD" aria-describedby="end-date-error">
+                <span id="end-date-error" class="field-error" role="status"></span>
+              </label>
+              <button id="reset-chart-view" class="button button-secondary" type="button">Reset view</button>
+            </div>
+            <p id="selected-period" class="dataset-summary"></p>
+            <p id="dataset-coverage" class="dataset-summary"></p>
+            <p id="dataset-quality" class="dataset-quality"></p>
+            <p class="dataset-caveat">Historical closing prices in GBP. No live prices or performance results are shown.</p>
+          </section>
+          <p id="dashboard-note" class="dashboard-note">The fixed local IITU dataset is being checked.</p>
         </section>
       </div>
     </main>

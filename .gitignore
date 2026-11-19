@@ -9,6 +9,7 @@ dist/
 
 # Local database and runtime state
 /instance/
+/data/private/
 *.sqlite
 *.sqlite3
 *.db

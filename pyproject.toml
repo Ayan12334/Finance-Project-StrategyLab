@@ -21,7 +21,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-strategylab = ["backend/schema.sql", "frontend/templates/*.html", "frontend/static/css/*.css", "frontend/static/js/*.js"]
+strategylab = ["backend/schema.sql", "frontend/templates/*.html", "frontend/static/css/*.css", "frontend/static/js/*.js", "frontend/static/vendor/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

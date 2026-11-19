@@ -1,4 +1,5 @@
 import { ApiError, get_json, send_json } from "./api.js";
+import { dataset_workspace_fields, on_dashboard_visible, reset_dataset_workspace, start_dataset_ui, stop_dataset_ui } from "./dataset_ui.js";
 import {
   TOKEN_KEY,
   WORKSPACE_KEY,
@@ -129,7 +130,13 @@ function show_application(route = "dashboard") {
   });
   document.body.classList.remove("blank-view");
   document.title = route === "guide" ? "Strategy guide — StrategyLab" : "StrategyLab";
-  if (route === "dashboard") restore_dashboard_state();
+  if (route === "dashboard") {
+    restore_dashboard_state();
+    const token = active_token;
+    const generation = lifecycle_generation;
+    start_dataset_ui(token, () => is_current_session(token, generation));
+    on_dashboard_visible();
+  }
 }
 
 function show_blank_view() {
@@ -141,6 +148,7 @@ function show_blank_view() {
 }
 
 function clear_workspace_inputs() {
+  reset_dataset_workspace();
   for (const form of document.querySelectorAll("form")) form.reset();
   save_workspace({ sidebar_open: false, search: "", filter: "all", sort: "newest" });
 }
@@ -162,6 +170,7 @@ function restore_dashboard_state() {
 
 function current_workspace() {
   return {
+    ...dataset_workspace_fields(),
     sidebar_open: !document.querySelector("#history-sidebar").hidden,
     search: document.querySelector("#history-search").value,
     filter: document.querySelector("#history-filter").value,
@@ -403,6 +412,7 @@ async function revalidate_session(options = {}) {
 }
 
 function teardown_authenticated_lifecycle() {
+  stop_dataset_ui();
   if (lifecycle_installed) {
     setup_authenticated_lifecycle.remove_listeners?.();
     lifecycle_installed = false;
@@ -573,7 +583,10 @@ function wire_dashboard() {
     save_workspace(current_workspace());
   });
   for (const selector of ["#test-strategy", "#compare-strategies"]) {
-    document.querySelector(selector).addEventListener("click", () => show_message("Select an ETF first."));
+    document.querySelector(selector).addEventListener("click", () => {
+      const selected = document.querySelector("#available-etfs").value;
+      show_message(selected ? "Strategy testing will be added in the next stage." : "Select an ETF first.");
+    });
   }
   document.querySelector("#create-ai-strategy").addEventListener("click", () => navigate("blank"));
 }

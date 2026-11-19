@@ -5,7 +5,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function send_json(path, payload, token = null, keepalive = false) {
+export async function send_json(path, payload, token = null, keepalive = false, signal = undefined) {
   const headers = { "Content-Type": "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
   let response;
@@ -16,6 +16,7 @@ export async function send_json(path, payload, token = null, keepalive = false) 
       body: JSON.stringify(payload),
       cache: "no-store",
       keepalive,
+      signal,
     });
   } catch {
     throw new ApiError("StrategyLab could not reach the server. Check the connection and try again.");

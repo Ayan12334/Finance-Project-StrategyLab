@@ -1,6 +1,6 @@
 # Finance-Project-StrategyLab
 
-StrategyLab is a local final-year Computer Science project about finance. Stage 1 provides the application foundation: local accounts, per-tab sessions, shared navigation, an empty experiment dashboard and a short strategy guide.
+StrategyLab is a local final-year Computer Science project about finance. Stage 2 adds a fixed private IITU historical dataset, an interactive closing-price chart and valid trading-date selection to the Stage 1 account/session foundation.
 
 ## Requirements
 
@@ -24,17 +24,31 @@ Run the app at the single supported local origin used for tab checks:
 
 Open <http://localhost:5000>. The database is created at `instance/strategylab.sqlite3`. The `instance/` directory is ignored by Git.
 
-Run backend tests (terminal only):
+## Prepare the private IITU dataset
+
+The repository does not distribute market records. The preparation script requires the original private Yahoo Finance snapshot JSON. Keep the raw and prepared files under the ignored `data/private/` directory. The `.gitignore` rule was checked before copying the snapshot into that directory.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\prepare_iitu_dataset.py `
+  "C:\Users\ayana\Documents\Codex\2026-09-25\here-s-a-self-contained-prompt\work\feasibility\iitu_source_snapshot.private.json" `
+  "data\private\iitu"
+```
+
+The default dataset location is configured in `src/strategylab/config.py`. Set `STRATEGYLAB_DATA_DIR` to another explicit private dataset directory when needed. The app verifies manifest checksums and schema when loading. If the files are missing or invalid, it reports **Dataset unavailable** and leaves the rest of the app usable.
+
+Preparation converts GBp prices to GBP once, retains earlier context rows privately, and exposes only records from 2020–2024 for chart/date selection. See `docs/stage_2_handover.md` and `docs/report_notes.md` for counts, validation and known limitations. Source redistribution terms remain unresolved; the ignore rule prevents accidental inclusion in Git.
+
+Run unit tests (terminal only):
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/unit -q
 ```
 
-The repository also contains Playwright browser tests under `tests/browser`. They were not rerun for the latest session-lifecycle changes; browser acceptance is being completed manually.
+Browser tests under `tests/browser` are not part of Stage 2 verification. Chart rendering, interactions and workspace restoration remain pending manual checks in installed Google Chrome.
 
-## Stage 1 boundaries
+## Stage boundaries
 
-The dashboard has no price records, experiment history, financial calculations or results. Test and Compare explain that an ETF must be selected first. The AI-creation button opens a blank same-document view and makes no model request. The guide describes future strategy rules without running them.
+The dashboard displays the fixed local IITU daily closing-price series and lets the user select two actual trading dates. Strategy forms, calculations, experiment history and results remain deferred. Test and Compare explain that strategy testing will be added in a later stage once IITU is selected. The AI-creation button opens a blank same-document view and makes no model request. The guide describes future strategy rules without running them.
 
 Stage 1 implements registration and login, case-sensitive email identity, hashed passwords, per-tab server sessions with 30-minute idle expiry and same-account logout. A new navigation does not restore a copied `sessionStorage` credential; an authenticated reload must reacquire tab ownership and pass server validation.
 
@@ -42,4 +56,4 @@ The browser exposes no standard, non-copyable tab identifier to web applications
 
 ## Tests and evidence
 
-See `docs/report_notes.md` for evidence and the manual checklist. Start the app at `http://localhost:5000` with the command above. No market data or user credentials are included in the repository.
+See `docs/report_notes.md` and `docs/stage_2_handover.md` for evidence and the manual checklist. Start the app at `http://localhost:5000` with the command above. Private local market records are ignored by Git; no user credentials are included in the repository.
