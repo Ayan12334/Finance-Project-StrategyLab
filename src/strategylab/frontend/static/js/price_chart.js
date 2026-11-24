@@ -1,6 +1,10 @@
 import { format_display_date } from "./period_selection.js";
 
-const CHART_COLOUR = "#5f9cf7";
+const CHART_COLOUR = "#86c90f";
+const CHART_BACKGROUND = "#151815";
+const CHART_TEXT = "#f2f4f2";
+const CHART_GRID = "#282d28";
+const STRATEGY_COLOURS = { A: "#86c90f", B: "#38bdf8" };
 
 let resize_observer = null;
 
@@ -16,7 +20,7 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       y: closes.map(() => base),
       type: "scatter",
       mode: "lines",
-      line: { color: "rgba(95,156,247,0)", width: 0 },
+      line: { color: "rgba(134,201,15,0)", width: 0 },
       hoverinfo: "skip",
       showlegend: false,
     },
@@ -27,14 +31,13 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       mode: "lines",
       line: { color: CHART_COLOUR, width: 2 },
       fill: "tonexty",
-      fillcolor: "rgba(95,156,247,0.14)",
+      fillcolor: "rgba(134,201,15,0.14)",
       hovertemplate: "%{x|%d/%m/%Y}<br>Closing price: £%{y:.4f}<extra></extra>",
       name: "Closing price (GBP)",
       showlegend: false,
     },
   ];
   const marker_groups = Array.isArray(purchase_marker) ? purchase_marker : purchase_marker ? [{ role: "A", transactions: [purchase_marker], visible: true }] : [];
-  const marker_colours = { A: "#55d28a", B: "#6bb5ff" };
   for (const group of marker_groups) {
     for (const action of ["buy", "sell"]) {
       const transactions = (group.transactions || []).filter((item) => item.action === action);
@@ -43,7 +46,7 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
         x: transactions.map((item) => item.execution_date),
         y: transactions.map((item) => item.execution_price),
         type: "scatter", mode: "markers+text",
-        marker: { color: marker_colours[group.role] || marker_colours.A, size: 13, symbol: action === "buy" ? "triangle-up" : "triangle-down", line: { color: "#102418", width: 1 } },
+        marker: { color: STRATEGY_COLOURS[group.role] || STRATEGY_COLOURS.A, size: 13, symbol: action === "buy" ? "triangle-up" : "triangle-down", line: { color: CHART_BACKGROUND, width: 1 } },
         text: transactions.map(() => `${group.role} ${action === "buy" ? "Buy" : "Sell"}`),
         textposition: action === "buy" ? "top center" : "bottom center",
         name: `Strategy ${group.role} — ${action === "buy" ? "Buy" : "Sell"}`,
@@ -59,9 +62,10 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
   }
   const layout = {
     autosize: true,
-    paper_bgcolor: "#141b16",
-    plot_bgcolor: "#141b16",
-    font: { family: '"Segoe UI", Arial, sans-serif', color: "#dce7df" },
+    paper_bgcolor: CHART_BACKGROUND,
+    plot_bgcolor: CHART_BACKGROUND,
+    font: { family: '"Segoe UI", Arial, sans-serif', color: CHART_TEXT },
+    legend: { font: { color: CHART_TEXT } },
     margin: { l: 66, r: 24, t: 28, b: 58 },
     hovermode: "x unified",
     uirevision: "iitu-2020-2024-v1",
@@ -69,8 +73,8 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       type: "date",
       tickformat: "%d/%m/%Y",
       title: { text: "Trading date" },
-      gridcolor: "#29362e",
-      linecolor: "#45564b",
+      gridcolor: CHART_GRID,
+      linecolor: CHART_GRID,
       rangeslider: { visible: false },
       ...(x_range ? { range: x_range, autorange: false } : {}),
     },
@@ -78,8 +82,8 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       title: { text: "Closing price (GBP)" },
       tickprefix: "£",
       tickformat: ".2f",
-      gridcolor: "#29362e",
-      linecolor: "#45564b",
+      gridcolor: CHART_GRID,
+      linecolor: CHART_GRID,
       zeroline: false,
       ...(y_range ? { range: y_range, autorange: false } : {}),
     },

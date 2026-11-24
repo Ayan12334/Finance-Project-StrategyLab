@@ -299,7 +299,7 @@ function result_fields(experiment, saved) {
 
 function render_investment_chart(experiment) {
   const element = document.querySelector("#investment-chart");
-  const colours = ["#55d28a", "#6bb5ff"];
+  const colours = ["#86c90f", "#38bdf8"];
   const traces = experiment.runs.map((run, index) => ({
     x: run.daily_values.map((row) => row.trading_date),
     y: run.daily_values.map((row) => row.investment_value),
@@ -311,13 +311,14 @@ function render_investment_chart(experiment) {
   }));
   const layout = {
     autosize: true,
-    paper_bgcolor: "#141b16",
-    plot_bgcolor: "#141b16",
-    font: { family: '"Segoe UI", Arial, sans-serif', color: "#dce7df" },
+    paper_bgcolor: "#151815",
+    plot_bgcolor: "#151815",
+    font: { family: '"Segoe UI", Arial, sans-serif', color: "#f2f4f2" },
+    legend: { font: { color: "#f2f4f2" } },
     margin: { l: 75, r: 24, t: 24, b: 58 },
     hovermode: "x unified",
-    xaxis: { type: "date", tickformat: "%d/%m/%Y", title: { text: "Selected trading date" }, gridcolor: "#29362e", linecolor: "#45564b" },
-    yaxis: { title: { text: "Investment value (GBP)" }, tickprefix: "£", tickformat: ".2f", gridcolor: "#29362e", linecolor: "#45564b", zeroline: false },
+    xaxis: { type: "date", tickformat: "%d/%m/%Y", title: { text: "Selected trading date" }, gridcolor: "#282d28", linecolor: "#282d28" },
+    yaxis: { title: { text: "Investment value (GBP)" }, tickprefix: "£", tickformat: ".2f", gridcolor: "#282d28", linecolor: "#282d28", zeroline: false },
   };
   const config = { responsive: true, scrollZoom: true, displaylogo: false, modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "sendChartToCloud"] };
   void window.Plotly.react(element, traces, layout, config).then(() => window.Plotly.Plots.resize(element));
