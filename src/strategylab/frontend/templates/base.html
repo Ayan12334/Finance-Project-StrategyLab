@@ -61,7 +61,7 @@
       <details class="profile-menu">
       <summary><span class="person-icon" aria-hidden="true"></span><span>Profile</span></summary>
         <div class="profile-dropdown">
-          <button type="button" disabled>My strategies <span>Coming later</span></button>
+          <button type="button" disabled>My strategies</button>
           <button id="logout-button" type="button">Log out</button>
         </div>
       </details>
@@ -120,14 +120,15 @@
           </div>
           <div id="chart-loading" class="chart-placeholder" role="status" hidden>Loading IITU historical data…</div>
           <div id="price-chart" class="price-chart" aria-label="IITU closing price chart" hidden></div>
+          <div id="price-marker-controls" class="chart-marker-controls" hidden><label><input id="price-markers-a" type="checkbox" checked> Show Strategy A executions</label><label id="price-markers-b-label" hidden><input id="price-markers-b" type="checkbox" checked> Show Strategy B executions</label></div>
           <section id="dataset-controls" class="dataset-details" aria-label="Dataset and date selection" hidden>
             <div class="date-controls">
               <label for="start-date">Start date
-                <input id="start-date" type="text" inputmode="numeric" autocomplete="off" placeholder="YYYY-MM-DD" aria-describedby="start-date-error">
+                <input id="start-date" type="text" inputmode="numeric" autocomplete="off" placeholder="DD/MM/YYYY" aria-describedby="start-date-error">
                 <span id="start-date-error" class="field-error" role="status"></span>
               </label>
               <label for="end-date">End date
-                <input id="end-date" type="text" inputmode="numeric" autocomplete="off" placeholder="YYYY-MM-DD" aria-describedby="end-date-error">
+                <input id="end-date" type="text" inputmode="numeric" autocomplete="off" placeholder="DD/MM/YYYY" aria-describedby="end-date-error">
                 <span id="end-date-error" class="field-error" role="status"></span>
               </label>
               <button id="reset-chart-view" class="button button-secondary" type="button">Reset view</button>
@@ -141,7 +142,7 @@
           </div>
 
           <section id="setup-workspace" class="experiment-workspace" hidden>
-            <div class="experiment-heading"><div><button id="setup-back" class="text-button" type="button">← Back to price chart</button><h1>Test a strategy</h1></div><button id="compare-from-setup" class="button button-secondary" type="button">Compare strategies</button></div>
+            <div class="experiment-heading"><div><button id="setup-back" class="text-button" type="button">← Back to price chart</button><h1 id="experiment-type-heading">Test a strategy</h1></div><button id="compare-from-setup" class="button button-secondary" type="button">Compare strategies</button></div>
             <form id="experiment-form" novalidate>
               <label for="experiment-name">Experiment name</label>
               <input id="experiment-name" maxlength="100" autocomplete="off" required>
@@ -152,11 +153,31 @@
                 <label>Start date<input id="setup-start" readonly></label>
                 <label>End date<input id="setup-end" readonly></label>
                 <label for="starting-balance">Starting balance (GBP)<input id="starting-balance" inputmode="decimal" type="number" min="0.01" step="any" required></label>
-                <label for="strategy-select">Strategy<select id="strategy-select"><option value="buy_and_hold">Buy and hold only</option></select></label>
                 <label for="buy-percentage">Buy percentage<input id="buy-percentage" inputmode="decimal" type="number" min="0.0000001" max="100" step="any" required></label>
                 <label>Transaction fee<input value="0% (fixed)" readonly></label>
               </div>
-              <p class="setup-caveat">The purchase uses the first selected trading day’s provider-returned opening price. Holdings remain unsold and are valued at each selected closing price. Cash not allocated to the purchase remains uninvested. Spread and slippage are not modelled.</p>
+              <div id="single-strategy-settings" class="setup-grid">
+                <label for="strategy-select">Strategy<select id="strategy-select"><option value="buy_and_hold">Buy and hold</option><option value="moving_average_crossover">Moving-average crossover</option></select></label>
+                <div id="single-crossover-settings" class="strategy-settings" hidden>
+                  <label for="sell-percentage">Sell percentage<input id="sell-percentage" inputmode="decimal" type="number" min="0.0000001" max="100" step="any"></label>
+                  <label for="short-window">Short average length (trading records)<input id="short-window" inputmode="numeric" type="number" min="1" step="1" value="10"></label>
+                  <label for="long-window">Long average length (trading records)<input id="long-window" inputmode="numeric" type="number" min="2" step="1" value="30"></label>
+                </div>
+              </div>
+              <div id="comparison-settings" class="comparison-settings" hidden>
+                <label id="shared-sell-label" for="shared-sell-percentage" hidden>Shared sell percentage<input id="shared-sell-percentage" inputmode="decimal" type="number" min="0.0000001" max="100" step="any"></label>
+                <div class="comparison-panels">
+                  <fieldset class="strategy-panel"><legend>Strategy A</legend>
+                    <label for="strategy-a-select">Strategy<select id="strategy-a-select"><option value="" selected>Select a strategy</option><option value="buy_and_hold">Buy and hold</option><option value="moving_average_crossover">Moving-average crossover</option></select></label>
+                    <div id="strategy-a-windows" class="strategy-settings" hidden><label for="short-window-a">Short average length<input id="short-window-a" type="number" min="1" step="1" value="10"></label><label for="long-window-a">Long average length<input id="long-window-a" type="number" min="2" step="1" value="30"></label></div>
+                  </fieldset>
+                  <fieldset class="strategy-panel"><legend>Strategy B</legend>
+                    <label for="strategy-b-select">Strategy<select id="strategy-b-select"><option value="" selected>Select a strategy</option><option value="buy_and_hold">Buy and hold</option><option value="moving_average_crossover">Moving-average crossover</option></select></label>
+                    <div id="strategy-b-windows" class="strategy-settings" hidden><label for="short-window-b">Short average length<input id="short-window-b" type="number" min="1" step="1" value="10"></label><label for="long-window-b">Long average length<input id="long-window-b" type="number" min="2" step="1" value="30"></label></div>
+                  </fieldset>
+                </div>
+              </div>
+              <p id="setup-caveat" class="setup-caveat"></p>
               <div class="button-row"><button id="run-experiment" class="button button-primary" type="submit" disabled>Run experiment</button><button id="setup-cancel" class="button button-danger" type="button">Cancel setup</button></div>
             </form>
             <div id="run-progress" class="run-progress" role="status" hidden>Computing your experiment. Please wait.</div>
@@ -164,13 +185,16 @@
           </section>
 
           <section id="results-workspace" class="experiment-workspace" hidden>
-            <div class="results-heading"><div><h1 id="results-name"></h1><p id="results-state" class="dataset-status" hidden></p></div><div class="results-actions"><button id="results-rename" class="button button-secondary" type="button">Rename</button><button id="results-back-chart" class="button button-secondary" type="button">Back to price chart</button><button class="button button-secondary" type="button" disabled>Explain results — Coming later</button></div></div>
+            <div class="results-heading"><div><h1 id="results-name"></h1><p id="results-state" class="dataset-status" hidden></p></div><div class="results-actions"><button id="results-rename" class="button button-secondary" type="button">Rename</button><button id="results-back-chart" class="button button-secondary" type="button">Back to price chart</button><button class="button button-secondary" type="button" disabled>Explain results</button></div></div>
             <p id="results-summary" class="dataset-summary"></p>
-            <p class="results-limitation">This is a historical calculation for the selected dataset and period, not a recommendation or a promise of future profit. The ending value includes unrealised price changes. The initial purchase uses the provider-returned opening price; spread and slippage are not modelled.</p>
-            <div class="table-wrap"><table class="results-table"><thead><tr><th>Measure and explanation</th><th>Strategy A — Buy and hold</th></tr></thead><tbody id="metrics-rows"></tbody></table></div>
-            <div class="results-chart-heading"><h2>Investment value (GBP)</h2><label><input id="strategy-line-visible" type="checkbox" checked> Show strategy line</label></div>
+            <p class="results-limitation">This is a historical calculation for the selected dataset and period, not a recommendation or a promise of future profit. The ending value includes retained holdings valued at the final close, without forced liquidation. Spread and slippage are not modelled.</p>
+            <div class="table-wrap"><table class="results-table"><thead><tr><th>Measure and explanation</th><th id="strategy-a-heading">Strategy A</th><th id="strategy-b-heading" hidden>Strategy B</th></tr></thead><tbody id="metrics-rows"></tbody></table></div>
+            <div id="run-warnings" class="dataset-summary"></div>
+            <div class="results-chart-heading"><h2>Investment value (GBP)</h2><div><label><input id="strategy-line-visible" type="checkbox" checked> Show Strategy A</label><label id="strategy-b-line-label" hidden><input id="strategy-b-line-visible" type="checkbox" checked> Show Strategy B</label></div></div>
             <div id="investment-chart" class="price-chart investment-chart" aria-label="Investment value over time"></div>
-            <h2>Strategy A transactions</h2>
+            <h2>Transactions</h2>
+            <div id="transaction-tabs" class="button-row" hidden><button id="transaction-tab-a" class="button button-secondary" type="button">Strategy A</button><button id="transaction-tab-b" class="button button-secondary" type="button">Strategy B</button></div>
+            <p id="transaction-empty" class="dataset-summary" hidden></p>
             <div class="table-wrap"><table class="results-table transactions-table"><thead><tr><th>Execution date</th><th>Action</th><th>Quantity</th><th>Execution price</th><th>Transaction value before fee</th><th>Fee</th></tr></thead><tbody id="transaction-rows"></tbody></table></div>
             <button id="retry-save" class="button button-primary" type="button" hidden>Retry saving</button>
             <p id="unsaved-retention" class="field-help" hidden></p>
@@ -187,7 +211,7 @@
         <h2>Simple moving-average crossover</h2>
         <p>A short average follows recent closing prices more closely than a long average. An upward crossover can signal a buy; a downward crossover can signal a sale. Decisions based on a close execute at the next available opening.</p>
         <h2>Average lengths</h2>
-        <p>The short and long lengths count trading records, not calendar days. The short length must be lower than the long length. These settings are part of the later simulation stage.</p>
+        <p>The short and long lengths count trading records, not calendar days. The short length must be lower than the long length.</p>
         <h2>Example</h2>
         <p>With a short length of 10 and a long length of 30, the short average uses the latest 10 closes while the long average uses the latest 30. A crossing only describes past prices; it does not predict a future return.</p>
         <h2>Limitations</h2>

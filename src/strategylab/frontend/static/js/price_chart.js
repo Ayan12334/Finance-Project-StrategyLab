@@ -1,3 +1,5 @@
+import { format_display_date } from "./period_selection.js";
+
 const CHART_COLOUR = "#5f9cf7";
 
 let resize_observer = null;
@@ -26,25 +28,34 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
       line: { color: CHART_COLOUR, width: 2 },
       fill: "tonexty",
       fillcolor: "rgba(95,156,247,0.14)",
-      hovertemplate: "%{x|%d %b %Y}<br>Closing price: £%{y:.4f}<extra></extra>",
+      hovertemplate: "%{x|%d/%m/%Y}<br>Closing price: £%{y:.4f}<extra></extra>",
       name: "Closing price (GBP)",
       showlegend: false,
     },
   ];
-  if (purchase_marker) {
-    const quantity_display = Number(purchase_marker.quantity).toFixed(8).replace(/0+$/, "").replace(/\.$/, "");
-    const displayed_quantity = Number(purchase_marker.quantity) > 0 && Number(quantity_display) === 0 ? "< 0.000000005" : quantity_display;
-    data.push({
-      x: [purchase_marker.execution_date],
-      y: [purchase_marker.execution_price],
-      type: "scatter",
-      mode: "markers",
-      marker: { color: "#55d28a", size: 13, symbol: "triangle-up", line: { color: "#102418", width: 1 } },
-      name: "Buy",
-      hovertemplate: "%{x|%d %b %Y}<br>Buy<br>Quantity: %{customdata[0]}<br>Opening price: £%{y:.6f}<br>Transaction value: £%{customdata[1]:.2f}<br>Fee: £%{customdata[2]:.2f}<extra></extra>",
-      customdata: [[displayed_quantity, purchase_marker.transaction_value, purchase_marker.fee]],
-      showlegend: true,
-    });
+  const marker_groups = Array.isArray(purchase_marker) ? purchase_marker : purchase_marker ? [{ role: "A", transactions: [purchase_marker], visible: true }] : [];
+  const marker_colours = { A: "#55d28a", B: "#6bb5ff" };
+  for (const group of marker_groups) {
+    for (const action of ["buy", "sell"]) {
+      const transactions = (group.transactions || []).filter((item) => item.action === action);
+      if (!transactions.length) continue;
+      data.push({
+        x: transactions.map((item) => item.execution_date),
+        y: transactions.map((item) => item.execution_price),
+        type: "scatter", mode: "markers+text",
+        marker: { color: marker_colours[group.role] || marker_colours.A, size: 13, symbol: action === "buy" ? "triangle-up" : "triangle-down", line: { color: "#102418", width: 1 } },
+        text: transactions.map(() => `${group.role} ${action === "buy" ? "Buy" : "Sell"}`),
+        textposition: action === "buy" ? "top center" : "bottom center",
+        name: `Strategy ${group.role} — ${action === "buy" ? "Buy" : "Sell"}`,
+        hovertemplate: "%{x|%d/%m/%Y}<br>%{text}<br>Quantity: %{customdata[0]}<br>Opening execution price: £%{y:.6f}<br>Transaction value: £%{customdata[1]:.2f}<br>Fee: £%{customdata[2]:.2f}<br>Decision date: %{customdata[3]}<extra></extra>",
+        customdata: transactions.map((item) => {
+          const quantity = Number(item.quantity).toFixed(8).replace(/0+$/, "").replace(/\.$/, "");
+          return [Number(item.quantity) > 0 && Number(quantity) === 0 ? "< 0.000000005" : quantity, item.transaction_value, item.fee, item.decision_date ? format_display_date(item.decision_date) : "Initial state"];
+        }),
+        showlegend: true,
+        visible: group.visible === false ? "legendonly" : true,
+      });
+    }
   }
   const layout = {
     autosize: true,
@@ -56,6 +67,7 @@ export function render_price_chart(element, records, saved_viewport = null, on_v
     uirevision: "iitu-2020-2024-v1",
     xaxis: {
       type: "date",
+      tickformat: "%d/%m/%Y",
       title: { text: "Trading date" },
       gridcolor: "#29362e",
       linecolor: "#45564b",

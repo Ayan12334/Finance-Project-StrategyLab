@@ -599,10 +599,6 @@ function wire_dashboard() {
     update_empty_history();
     save_workspace(current_workspace());
   });
-  document.querySelector("#compare-strategies").addEventListener("click", () => {
-    const selected = document.querySelector("#available-etfs").value;
-    show_message(selected ? "Comparison testing will be added in a later stage. Your current setup has been kept." : "Select an ETF first.");
-  });
   document.querySelector("#create-ai-strategy").addEventListener("click", async () => {
     if (await confirm_experiment_navigation("blank")) navigate("blank");
   });

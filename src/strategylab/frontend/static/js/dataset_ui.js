@@ -1,5 +1,6 @@
 import { ApiError, get_json, send_json } from "./api.js";
 import { render_price_chart, reset_chart_view } from "./price_chart.js";
+import { bind_period_inputs, create_period_selection, format_display_date, format_period_summary, sync_period_input_intent } from "./period_selection.js";
 import { save_workspace, stored_workspace } from "./tab_ownership.js";
 
 const DATASET_ID = "iitu-lse";
@@ -25,7 +26,6 @@ const selectors = {
 let token = null;
 let is_session_current = () => false;
 let request_generation = 0;
-let validation_generation = 0;
 let catalog = null;
 let metadata = null;
 let records = null;
@@ -35,8 +35,10 @@ let viewport = null;
 let start_picker = null;
 let end_picker = null;
 let load_controller = null;
-let period_controller = null;
+let period_selection = null;
 let purchase_marker = null;
+let execution_markers = [];
+let marker_visibility = { A: true, B: true };
 let saved_chart = false;
 let saved_chart_generation = 0;
 
@@ -71,6 +73,7 @@ function save_state() {
     start_date: valid_period?.start_date || null,
     end_date: valid_period?.end_date || null,
     viewport,
+    marker_visibility: { ...marker_visibility },
   } : null;
   save_workspace(root);
 }
@@ -83,11 +86,14 @@ export function dataset_workspace_fields() {
 export function reset_dataset_workspace(preserve_catalog = false) {
   request_generation += 1;
   saved_chart_generation += 1;
-  validation_generation += 1;
   load_controller?.abort();
-  period_controller?.abort();
+  period_selection?.cancel();
+  period_selection = null;
   selected_dataset = null;
   purchase_marker = null;
+  execution_markers = [];
+  marker_visibility = { A: true, B: true };
+  document.querySelector("#price-marker-controls").hidden = true;
   saved_chart = false;
   valid_period = null;
   viewport = null;
@@ -114,56 +120,49 @@ export function reset_dataset_workspace(preserve_catalog = false) {
 export function stop_dataset_ui() {
   request_generation += 1;
   saved_chart_generation += 1;
-  validation_generation += 1;
   load_controller?.abort();
-  period_controller?.abort();
+  period_selection?.cancel();
   load_controller = null;
-  period_controller = null;
+  period_selection = null;
   token = null;
   is_session_current = () => false;
 }
 
 function populate_picker_state() {
-  const enable_dates = metadata.available_dates;
+  const enable_dates = metadata.available_dates.map((available_date) => (date) => {
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${date.getFullYear()}-${month}-${day}` === available_date;
+  });
   if (start_picker) start_picker.destroy();
   if (end_picker) end_picker.destroy();
   const options = {
-    dateFormat: "Y-m-d",
-    ariaDateFormat: "F j, Y",
+    dateFormat: "d/m/Y",
+    ariaDateFormat: "d/m/Y",
     allowInput: true,
     disableMobile: true,
     enable: enable_dates,
-    minDate: metadata.first_trading_date,
-    maxDate: metadata.last_trading_date,
   };
-  start_picker = window.flatpickr(selectors.start, {
-    ...options,
-    onChange: (_selected_dates, date_string) => { if (date_string) void attempt_period("start", date_string); },
+  start_picker = window.flatpickr(selectors.start, options);
+  end_picker = window.flatpickr(selectors.end, options);
+  bind_period_inputs({
+    start_input: selectors.start,
+    end_input: selectors.end,
+    start_picker,
+    end_picker,
+    select_date: select_period_date,
   });
-  end_picker = window.flatpickr(selectors.end, {
-    ...options,
-    onChange: (_selected_dates, date_string) => { if (date_string) void attempt_period("end", date_string); },
-  });
-  const typed_change = (field) => {
-    const input = field === "start" ? selectors.start : selectors.end;
-    input.addEventListener("change", () => {
-      if (!selected_dataset || !valid_period) return;
-      void attempt_period(field, input.value);
-    });
-  };
-  typed_change("start");
-  typed_change("end");
 }
 
 function restore_valid_inputs() {
   if (!valid_period) return;
-  start_picker?.setDate(valid_period.start_date, false);
-  end_picker?.setDate(valid_period.end_date, false);
+  start_picker?.setDate(format_display_date(valid_period.start_date), false);
+  end_picker?.setDate(format_display_date(valid_period.end_date), false);
 }
 
 function set_period_summary(period) {
-  selectors.period.textContent = `Selected period: ${period.start_date} to ${period.end_date} · ${period.trading_record_count.toLocaleString("en-GB")} trading records · GBP`;
-  selectors.coverage.textContent = `Available coverage: ${metadata.coverage_start} to ${metadata.coverage_end} · ${metadata.trading_record_count.toLocaleString("en-GB")} selectable trading records · dataset ${metadata.dataset_id} version ${metadata.version}`;
+  selectors.period.textContent = format_period_summary(period);
+  selectors.coverage.textContent = `Available coverage: ${format_display_date(metadata.coverage_start)} to ${format_display_date(metadata.coverage_end)} · ${metadata.trading_record_count.toLocaleString("en-GB")} selectable trading records · dataset ${metadata.dataset_id} version ${metadata.version}`;
   selectors.quality.textContent = metadata.quality_note;
 }
 
@@ -173,7 +172,7 @@ function draw_chart() {
   void render_price_chart(selectors.chart, records, viewport, (next_viewport) => {
     viewport = next_viewport;
     save_state();
-  }, purchase_marker).catch(() => {
+  }, execution_markers.length ? execution_markers.map((group) => ({ ...group, visible: marker_visibility[group.role] })) : purchase_marker).catch(() => {
     if (selected_dataset && is_session_current()) show_status("The chart could not be drawn. Retry loading this dataset.", true);
   });
 }
@@ -187,6 +186,10 @@ async function load_selected_dataset(saved_state = null, parent_is_current = () 
   const item = catalog.find((candidate) => candidate.dataset_id === DATASET_ID && candidate.version === DATASET_VERSION && candidate.available);
   if (!item) return;
 
+  execution_markers = [];
+  purchase_marker = null;
+  if (saved_state?.marker_visibility) marker_visibility = { A: saved_state.marker_visibility.A !== false, B: saved_state.marker_visibility.B !== false };
+  document.querySelector("#price-marker-controls").hidden = true;
   set_error("");
   show_status("");
   selected_dataset = { dataset_id: DATASET_ID, version: DATASET_VERSION };
@@ -230,6 +233,28 @@ async function load_selected_dataset(saved_state = null, parent_is_current = () 
     }
     if (!is_current(generation) || !parent_is_current()) return;
     valid_period = first_period;
+    period_selection = create_period_selection(first_period, async (candidate, signal) => send_json(`/api/datasets/${DATASET_ID}/${DATASET_VERSION}/period`, candidate, token, false, signal), (state) => {
+      if (state.pending) {
+        set_error("");
+        selectors.period.textContent = `Selected period: validating ${format_display_date(state.intended_period.start_date)} to ${format_display_date(state.intended_period.end_date)}…`;
+        show_status("Validating selected dates…");
+        return;
+      }
+      if (state.error) {
+        restore_valid_inputs();
+        set_period_summary(state.accepted_period);
+        set_error(state.error.message, state.error.field);
+        show_status("The previous valid date range has been restored. Check the date error before continuing.");
+        save_state();
+        return;
+      }
+      valid_period = state.accepted_period;
+      restore_valid_inputs();
+      set_period_summary(valid_period);
+      set_error("");
+      show_status("");
+      save_state();
+    });
     restore_valid_inputs();
     selectors.select.value = `${DATASET_ID}|${DATASET_VERSION}`;
     selectors.select.disabled = false;
@@ -309,40 +334,35 @@ async function load_catalog(restore_saved = true, parent_is_current = () => true
   }
 }
 
-async function attempt_period(field, value) {
-  if (!selected_dataset || !valid_period || !metadata || saved_chart) return;
+async function select_period_date(field, value) {
+  if (!selected_dataset || !valid_period || !metadata || saved_chart || !period_selection) return false;
+  if (!format_display_date(value)) return period_selection.select(field, value);
   const available = new Set(metadata.available_dates);
   if (!available.has(value)) {
-    restore_valid_inputs();
-    set_error("Choose a trading date present in this dataset.", field);
-    return;
+    return period_selection.reject(field, "Choose a trading date present in this dataset.");
   }
-  const next = {
-    start_date: field === "start" ? value : valid_period.start_date,
-    end_date: field === "end" ? value : valid_period.end_date,
-  };
-  const generation = ++validation_generation;
-  period_controller?.abort();
-  period_controller = new AbortController();
-  const signal = period_controller.signal;
-  set_error("");
-  try {
-    const period = await send_json(`/api/datasets/${DATASET_ID}/${DATASET_VERSION}/period`, next, token, false, signal);
-    if (generation !== validation_generation || !is_session_current()) return;
-    valid_period = period;
-    restore_valid_inputs();
-    set_period_summary(period);
-    show_status("");
-    save_state();
-  } catch (error) {
-    if (generation !== validation_generation || !is_session_current()) return;
-    restore_valid_inputs();
-    if (error instanceof ApiError && error.status === 401) {
-      show_status("Your session needs attention. Refresh the page or sign in again.");
-    } else {
-      set_error(error.message, field);
+  return period_selection.select(field, value);
+}
+
+function sync_date_input_intent() {
+  if (!period_selection || saved_chart) return;
+  sync_period_input_intent(period_selection, { start: selectors.start.value, end: selectors.end.value }, select_period_date, (iso_date) => metadata.available_dates.includes(iso_date));
+}
+
+export async function await_valid_dataset_period() {
+  if (!period_selection) return Boolean(dataset_selection());
+  sync_date_input_intent();
+  const state = await period_selection.when_settled();
+  if (!state.valid) {
+    if (state.error) {
+      restore_valid_inputs();
+      set_error(state.error.message, state.error.field);
+      show_status("The previous valid date range has been restored. Check the date error before continuing.");
     }
+    return false;
   }
+  valid_period = state.period;
+  return Boolean(dataset_selection());
 }
 
 export function start_dataset_ui(session_token, session_is_current) {
@@ -351,6 +371,8 @@ export function start_dataset_ui(session_token, session_is_current) {
   token = session_token;
   is_session_current = session_is_current;
   selectors.retry.onclick = () => void load_catalog(true);
+  document.querySelector("#price-markers-a").onchange = (event) => { marker_visibility.A = event.currentTarget.checked; draw_chart(); save_state(); };
+  document.querySelector("#price-markers-b").onchange = (event) => { marker_visibility.B = event.currentTarget.checked; draw_chart(); save_state(); };
   selectors.select.onchange = () => {
     if (!selectors.select.value) return;
     const [id, version] = selectors.select.value.split("|");
@@ -380,12 +402,20 @@ export async function show_saved_price_chart(experiment, operation_is_current = 
   if (!catalog?.some((item) => item.dataset_id === experiment.dataset_id && item.version === experiment.dataset_version && item.available)) {
     throw new ApiError("The original dataset version is unavailable. Saved results remain available.", 503);
   }
-  await load_selected_dataset({ start_date: experiment.start_date, end_date: experiment.end_date }, still_current);
+  const saved_marker_visibility = stored_workspace().dataset?.marker_visibility;
+  await load_selected_dataset({ start_date: experiment.start_date, end_date: experiment.end_date, marker_visibility: saved_marker_visibility }, still_current);
   if (!still_current()) return;
   if (!records || !valid_period || valid_period.start_date !== experiment.start_date || valid_period.end_date !== experiment.end_date) {
     throw new ApiError("The saved chart period could not be restored.", 503);
   }
-  purchase_marker = experiment.transactions?.find((item) => item.action === "buy") || null;
+  execution_markers = (experiment.runs || [{ role: "A", transactions: experiment.transactions || [] }]).map((run) => ({ role: run.role, transactions: run.transactions || [] }));
+  purchase_marker = null;
+  marker_visibility = { A: marker_visibility.A !== false, B: marker_visibility.B !== false };
+  const marker_controls = document.querySelector("#price-marker-controls");
+  marker_controls.hidden = false;
+  document.querySelector("#price-markers-a").checked = marker_visibility.A;
+  document.querySelector("#price-markers-b").checked = marker_visibility.B;
+  document.querySelector("#price-markers-b-label").hidden = execution_markers.length < 2;
   saved_chart = true;
   selectors.start.readOnly = true;
   selectors.end.readOnly = true;
@@ -400,6 +430,9 @@ export function prepare_fresh_setup(experiment) {
   saved_chart_generation += 1;
   saved_chart = false;
   purchase_marker = null;
+  execution_markers = [];
+  marker_visibility = { A: true, B: true };
+  document.querySelector("#price-marker-controls").hidden = true;
   selectors.start.readOnly = false;
   selectors.end.readOnly = false;
   selectors.start.disabled = false;

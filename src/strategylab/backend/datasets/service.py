@@ -39,6 +39,7 @@ class LoadedDataset:
     coverage_start: str
     coverage_end: str
     records: tuple[dict[str, Any], ...]
+    context_records: tuple[dict[str, Any], ...]
     warnings: int
     snapshot_id: str
     requested_start: str
@@ -137,6 +138,7 @@ def load_dataset_files(directory: Path) -> LoadedDataset:
     if not isinstance(rows, list) or not rows:
         raise DatasetUnavailableError("Prepared dataset contains no records.")
     selectable: list[dict[str, Any]] = []
+    context: list[dict[str, Any]] = []
     bound_warning_dates: list[str] = []
     previous_date: date | None = None
     for index, row in enumerate(rows):
@@ -175,6 +177,8 @@ def load_dataset_files(directory: Path) -> LoadedDataset:
                 bound_warning_dates.append(row["date"])
         elif trading_date >= date(2020, 1, 1):
             raise DatasetUnavailableError("Records inside the selected period must be selectable.")
+        else:
+            context.append({"date": row["date"], "open": float(row["open"]), "close": float(row["close"])})
 
     if not selectable or selectable[0]["date"] != manifest.get("selectable_first_record") or selectable[-1]["date"] != manifest.get("selectable_last_record"):
         raise DatasetUnavailableError("Selectable records do not match manifest boundaries.")
@@ -191,6 +195,7 @@ def load_dataset_files(directory: Path) -> LoadedDataset:
         coverage_start=selectable[0]["date"],
         coverage_end=selectable[-1]["date"],
         records=tuple(selectable),
+        context_records=tuple(context),
         warnings=int(manifest.get("validation", {}).get("high_low_bound_warning_count", 0)),
         snapshot_id=hashlib.sha256(
             f"{checksums['raw_sha256']}:{checksums['prepared_sha256']}".encode("ascii")

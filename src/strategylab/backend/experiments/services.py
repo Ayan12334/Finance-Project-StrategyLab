@@ -6,7 +6,6 @@ import math
 import re
 import threading
 import time
-import uuid
 from dataclasses import dataclass
 from typing import Any
 
@@ -15,6 +14,7 @@ from flask import current_app
 from strategylab.backend.datasets.service import DatasetUnavailableError, InvalidPeriodError, validate_period
 from strategylab.backend.experiments import repository
 from strategylab.backend.simulation.buy_and_hold import CALCULATION_VERSION, ENGINE_VERSION, METRIC_DESCRIPTIONS, SimulationInputError, simulate_buy_and_hold
+from strategylab.backend.simulation.moving_average import CALCULATION_VERSION as SMA_CALCULATION_VERSION, ENGINE_VERSION as SMA_ENGINE_VERSION, simulate_moving_average_crossover
 
 
 DATASET_ID = "iitu-lse"
@@ -95,43 +95,79 @@ def validate_name(value: Any) -> tuple[str, str]:
     return value, key
 
 
+def _valid_finite(value: Any, label: str, minimum: float, maximum: float | None = None) -> float:
+    try:
+        finite = math.isfinite(value)
+    except (OverflowError, TypeError):
+        finite = False
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite:
+        raise ExperimentError(f"{label} must be a finite number.")
+    number = float(value)
+    if number < minimum or (maximum is not None and number > maximum):
+        raise ExperimentError(f"{label} must be greater than {minimum:g}" + (f" and at most {maximum:g}." if maximum is not None else "."))
+    return number
+
+
 def validate_request(payload: Any) -> tuple[dict[str, Any], str, str, str, str]:
     if not isinstance(payload, dict):
         raise ExperimentError("Send the experiment as a JSON object.")
-    allowed_fields = {"request_id", "experiment_name", "strategy", "dataset_id", "dataset_version", "start_date", "end_date", "starting_balance", "buy_percentage"}
-    if set(payload) != allowed_fields:
-        raise ExperimentError("Experiment fields are missing or unsupported.")
+    base_fields = {"request_id", "experiment_name", "experiment_type", "dataset_id", "dataset_version", "start_date", "end_date", "starting_balance", "buy_percentage"}
+    experiment_type = payload.get("experiment_type", "single")
+    if experiment_type not in {"single", "comparison"}:
+        raise ExperimentError("Choose a single strategy or comparison experiment.")
+    strategies = []
+    extra_fields: set[str] = set()
+    if experiment_type == "single":
+        strategies = [payload.get("strategy")]
+        extra_fields.add("strategy")
+        if strategies[0] == "moving_average_crossover":
+            extra_fields.update({"sell_percentage", "short_window", "long_window"})
+    else:
+        strategies = [payload.get("strategy_a"), payload.get("strategy_b")]
+        extra_fields.update({"strategy_a", "strategy_b"})
+        if any(strategy == "moving_average_crossover" for strategy in strategies):
+            extra_fields.add("sell_percentage")
+        for role, strategy in zip(("a", "b"), strategies):
+            if strategy == "moving_average_crossover":
+                extra_fields.update({f"short_window_{role}", f"long_window_{role}"})
+    expected_fields = base_fields | extra_fields
+    if "experiment_type" not in payload:
+        expected_fields.remove("experiment_type")
+    if set(payload) != expected_fields:
+        raise ExperimentError("Experiment fields are missing or include settings that do not apply to the selected strategies.")
     name, name_key = validate_name(payload.get("experiment_name"))
     request_id = payload.get("request_id")
     if not isinstance(request_id, str) or not REQUEST_ID_PATTERN.fullmatch(request_id):
         raise ExperimentError("Experiment request identity is invalid.")
-    if payload.get("strategy") != "buy_and_hold":
-        raise ExperimentError("Buy and hold is the only available strategy.")
+    if any(strategy not in {"buy_and_hold", "moving_average_crossover"} for strategy in strategies):
+        raise ExperimentError("Choose Buy and hold or Moving-average crossover for each strategy.")
+    if experiment_type == "comparison":
+        effective = []
+        for role, strategy in zip(("a", "b"), strategies):
+            effective.append((strategy, payload.get(f"short_window_{role}"), payload.get(f"long_window_{role}")) if strategy == "moving_average_crossover" else (strategy,))
+        if effective[0] == effective[1]:
+            raise ExperimentError("Strategy A and Strategy B must use different effective strategies or settings.")
     dataset_id = payload.get("dataset_id")
     version = payload.get("dataset_version")
     if dataset_id != DATASET_ID or version != DATASET_VERSION:
         raise ExperimentError("The selected dataset version is unavailable.", 409)
 
-    balance = payload.get("starting_balance")
-    percentage = payload.get("buy_percentage")
-    for field_name, value in (("Starting balance", balance), ("Buy percentage", percentage)):
-        try:
-            finite = math.isfinite(value)
-        except (OverflowError, TypeError):
-            finite = False
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not finite:
-            raise ExperimentError(f"{field_name} must be a finite number.")
-    if balance <= 0:
-        raise ExperimentError("Starting balance must be greater than zero.")
-    if not 0 < percentage <= 100:
+    balance = _valid_finite(payload.get("starting_balance"), "Starting balance", 0)
+    percentage = _valid_finite(payload.get("buy_percentage"), "Buy percentage", 0, 100)
+    if percentage == 0:
         raise ExperimentError("Buy percentage must be greater than 0 and at most 100.")
+    sell_percentage = None
+    if any(strategy == "moving_average_crossover" for strategy in strategies):
+        sell_percentage = _valid_finite(payload.get("sell_percentage"), "Sell percentage", 0, 100)
+        if sell_percentage == 0:
+            raise ExperimentError("Sell percentage must be greater than 0 and at most 100.")
     start_date = payload.get("start_date")
     end_date = payload.get("end_date")
     if not isinstance(start_date, str) or not isinstance(end_date, str):
         raise ExperimentError("Choose valid start and end trading dates.")
 
     settings = {
-        "strategy": "buy_and_hold",
+        "experiment_type": experiment_type,
         "dataset_id": DATASET_ID,
         "dataset_version": DATASET_VERSION,
         "start_date": start_date,
@@ -139,9 +175,24 @@ def validate_request(payload: Any) -> tuple[dict[str, Any], str, str, str, str]:
         "starting_balance": float(balance),
         "buy_percentage": float(percentage),
         "fee_percentage": 0.0,
-        "calculation_version": CALCULATION_VERSION,
-        "engine_version": ENGINE_VERSION,
     }
+    runs = []
+    for index, strategy in enumerate(strategies):
+        role = "a" if index == 0 else "b"
+        run = {"role": role.upper(), "strategy": strategy, "starting_balance": float(balance), "buy_percentage": float(percentage),
+               "sell_percentage": float(sell_percentage) if strategy == "moving_average_crossover" else None}
+        if strategy == "moving_average_crossover":
+            short_window = payload.get("short_window") if experiment_type == "single" else payload.get(f"short_window_{role}")
+            long_window = payload.get("long_window") if experiment_type == "single" else payload.get(f"long_window_{role}")
+            if isinstance(short_window, bool) or not isinstance(short_window, int) or short_window < 1:
+                raise ExperimentError(f"Strategy {run['role']} short average length must be a positive whole number of trading records.")
+            if isinstance(long_window, bool) or not isinstance(long_window, int) or long_window < 1 or short_window >= long_window:
+                raise ExperimentError(f"Strategy {run['role']} long average length must be a positive whole number greater than its short length.")
+            run.update(short_window=short_window, long_window=long_window, calculation_version=SMA_CALCULATION_VERSION, engine_version=SMA_ENGINE_VERSION)
+        else:
+            run.update(calculation_version=CALCULATION_VERSION, engine_version=ENGINE_VERSION)
+        runs.append(run)
+    settings["runs"] = runs
     calculation_hash = _hash(settings)
     request_hash = _hash({"experiment_name": name, **settings})
     settings["calculation_hash"] = calculation_hash
@@ -156,8 +207,7 @@ def _dataset_for_run():
         raise ExperimentError(f"Dataset unavailable: {error}", 503) from error
 
 
-def calculate_run(settings: dict[str, Any]):
-    dataset = _dataset_for_run()
+def _calculate_runs(settings: dict[str, Any], dataset):
     try:
         validate_period(dataset, settings["start_date"], settings["end_date"])
     except InvalidPeriodError as error:
@@ -168,11 +218,34 @@ def calculate_run(settings: dict[str, Any]):
     )
     if len(selected) < 2:
         raise ExperimentError("Choose a period containing at least two trading records.")
-    try:
-        result = simulate_buy_and_hold(settings["starting_balance"], settings["buy_percentage"], selected)
-    except SimulationInputError as error:
-        raise ExperimentError(str(error), 400) from error
-    return dataset, result.to_dict()
+    available_through_end = [row for row in dataset.context_records + dataset.records if row["date"] <= settings["end_date"]]
+    prior = [row for row in available_through_end if row["date"] < settings["start_date"]]
+    outputs = []
+    for index, run in enumerate(settings["runs"]):
+        role = "A" if index == 0 else "B"
+        try:
+            if run["strategy"] == "buy_and_hold":
+                output = simulate_buy_and_hold(run["starting_balance"], run["buy_percentage"], selected).to_dict()
+                output["settings"] = run.copy()
+                output["warnings"] = []
+            else:
+                output = simulate_moving_average_crossover(
+                    run["starting_balance"], run["buy_percentage"], run["sell_percentage"],
+                    run["short_window"], run["long_window"], prior, selected,
+                )
+                output["settings"] = run.copy()
+        except SimulationInputError as error:
+            raise ExperimentError(f"Strategy {role}: {error}", 400) from error
+        except Exception as error:
+            raise ExperimentError(f"Strategy {role}: its calculation could not be completed.", 500) from error
+        output.update({key: run.get(key) for key in ("role", "sell_percentage", "short_window", "long_window", "calculation_version", "engine_version")})
+        outputs.append(output)
+    result = {"runs": outputs, **{key: outputs[0][key] for key in ("strategy", "metrics", "daily_values", "transactions")}}
+    return dataset, result
+
+
+def calculate_run(settings: dict[str, Any]):
+    return _calculate_runs(settings, _dataset_for_run())
 
 
 def _cache_failed_output(

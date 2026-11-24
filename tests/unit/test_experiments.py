@@ -5,6 +5,7 @@ import json
 import sqlite3
 import threading
 from pathlib import Path
+import pytest
 
 from strategylab.backend.db import init_database
 from strategylab.backend.experiments import repository, services
@@ -12,20 +13,22 @@ from strategylab import create_app
 from tests.helpers import login_account, register_account
 
 
-def write_experiment_dataset(directory: Path) -> None:
+def write_experiment_dataset(directory: Path, include_2019_context: bool = False) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     raw = b'{"test_fixture":"synthetic only"}\n'
     records = []
-    for day, opening, closing in [
+    fixture_rows = [
         ("2020-01-02", 10.0, 12.0),
         ("2020-01-03", 11.0, 8.0),
         ("2020-01-06", 9.0, 15.0),
         ("2020-01-07", 20.0, 22.0),
-    ]:
+    ]
+    context_rows = [("2019-12-31", 100.0, 100.0)] if include_2019_context else []
+    for day, opening, closing in context_rows + fixture_rows:
         records.append({
             "date": day, "open": opening, "high": max(opening, closing) + 1,
             "low": min(opening, closing) - 1, "close": closing, "adjclose": closing,
-            "volume": 10, "selectable": True,
+            "volume": 10, "selectable": day >= "2020-01-01",
         })
     prepared = {
         "dataset_id": "iitu-lse", "version": "2020-2024-v1", "schema_version": 1,
@@ -42,8 +45,8 @@ def write_experiment_dataset(directory: Path) -> None:
         "quote_currency": "GBp",
         "price_transformation": "All source price fields are multiplied by 0.01 exactly once; volume is unchanged.",
         "selectable_period": {"start": "2020-01-01", "end": "2024-12-31"},
-        "selectable_first_record": records[0]["date"], "selectable_last_record": records[-1]["date"],
-        "record_counts": {"source_total": 4, "selectable": 4, "context": 0},
+        "selectable_first_record": fixture_rows[0][0], "selectable_last_record": fixture_rows[-1][0],
+        "record_counts": {"source_total": len(records), "selectable": len(fixture_rows), "context": len(context_rows)},
         "validation": {"high_low_bound_warning_count": 0, "high_low_bound_warning_dates": []},
         "checksums": {"raw_sha256": hashlib.sha256(raw).hexdigest(), "prepared_sha256": hashlib.sha256(prepared_bytes).hexdigest()},
     }
@@ -68,6 +71,27 @@ def payload(request_id="44e9b774-a6d4-4cb1-8987-d47c16a81d73", **changes):
         "end_date": "2020-01-06",
         "starting_balance": 1000,
         "buy_percentage": 50,
+    }
+    values.update(changes)
+    return values
+
+
+def comparison_payload(request_id="e8d39b3c-4b25-4b6d-9849-a4d897a8c775", **changes):
+    values = {
+        "request_id": request_id,
+        "experiment_name": "Independent A B comparison",
+        "experiment_type": "comparison",
+        "dataset_id": "iitu-lse",
+        "dataset_version": "2020-2024-v1",
+        "start_date": "2020-01-02",
+        "end_date": "2020-01-07",
+        "starting_balance": 1000,
+        "buy_percentage": 50,
+        "strategy_a": "buy_and_hold",
+        "strategy_b": "moving_average_crossover",
+        "sell_percentage": 40,
+        "short_window_b": 1,
+        "long_window_b": 2,
     }
     values.update(changes)
     return values
@@ -103,6 +127,178 @@ def test_run_saves_hand_calculated_values_once_and_reads_without_market_files(ap
     assert stored.status_code == 200
     assert stored.json["experiment"]["daily_values"] == experiment["daily_values"]
     assert data_dir.exists()
+
+
+def test_calendar_regression_2_to_6_january_selects_three_records_and_executes_same_period(app, client, tmp_path):
+    setup_dataset(app, tmp_path)
+    headers = authenticated(client)
+    period_response = client.post(
+        "/api/datasets/iitu-lse/2020-2024-v1/period",
+        headers=headers,
+        json={"start_date": "2020-01-02", "end_date": "2020-01-06"},
+    )
+    assert period_response.status_code == 200
+    assert period_response.json["start_date"] == "2020-01-02"
+    assert period_response.json["end_date"] == "2020-01-06"
+    assert period_response.json["trading_record_count"] == 3
+
+    run_response = client.post(
+        "/api/experiments/run",
+        headers=headers,
+        json=payload(start_date=period_response.json["start_date"], end_date=period_response.json["end_date"]),
+    )
+    assert run_response.status_code == 201, run_response.json
+    experiment = run_response.json["experiment"]
+    assert (experiment["start_date"], experiment["end_date"]) == ("2020-01-02", "2020-01-06")
+    assert [row["trading_date"] for row in experiment["daily_values"]] == ["2020-01-02", "2020-01-03", "2020-01-06"]
+    assert experiment["transactions"][0]["execution_date"] == "2020-01-02"
+
+
+def test_comparison_saves_two_independent_runs_atomically_and_filters_history(app, client, tmp_path):
+    setup_dataset(app, tmp_path)
+    headers = authenticated(client)
+    response = client.post("/api/experiments/run", headers=headers, json=comparison_payload())
+    assert response.status_code == 201
+    experiment = response.json["experiment"]
+    assert experiment["experiment_type"] == "comparison"
+    assert [run["role"] for run in experiment["runs"]] == ["A", "B"]
+    assert [run["strategy"] for run in experiment["runs"]] == ["buy_and_hold", "moving_average_crossover"]
+    assert experiment["runs"][0]["starting_balance"] == experiment["runs"][1]["starting_balance"] == 1000
+    assert experiment["runs"][0]["transactions"][0]["execution_date"] == "2020-01-02"
+    assert experiment["runs"][1]["transactions"][0]["execution_date"] == "2020-01-07"
+    assert experiment["runs"][0]["transactions"] != experiment["runs"][1]["transactions"]
+    assert len(experiment["runs"][0]["daily_values"]) == len(experiment["runs"][1]["daily_values"]) == 4
+    assert client.get("/api/experiments?filter=single", headers=headers).json["experiments"] == []
+    assert client.get("/api/experiments?filter=comparison", headers=headers).json["experiments"][0]["experiment_type"] == "comparison"
+    with sqlite3.connect(app.config["DATABASE_PATH"]) as connection:
+        assert connection.execute("SELECT count(*) FROM experiments").fetchone()[0] == 1
+        assert connection.execute("SELECT count(*) FROM experiment_runs").fetchone()[0] == 2
+        assert connection.execute("SELECT count(*) FROM experiment_metrics").fetchone()[0] == 14
+
+
+def test_crossover_service_uses_selectable_records_before_start_and_excludes_2019_rows_from_results(app, client, tmp_path):
+    directory = tmp_path / "experiment-data"
+    write_experiment_dataset(directory, include_2019_context=True)
+    app.config["DATASET_DATA_DIR"] = str(directory)
+    headers = authenticated(client)
+    request = payload(
+        experiment_type="single", strategy="moving_average_crossover", sell_percentage=50,
+        short_window=1, long_window=2, start_date="2020-01-06", end_date="2020-01-07",
+    )
+    result = client.post("/api/experiments/run", headers=headers, json=request)
+    assert result.status_code == 201, result.json
+    experiment = result.json["experiment"]
+    assert [row["trading_date"] for row in experiment["daily_values"]] == ["2020-01-06", "2020-01-07"]
+    assert experiment["transactions"][0]["decision_date"] == "2020-01-06"
+    assert experiment["transactions"][0]["execution_date"] == "2020-01-07"
+
+
+def test_comparison_rejects_identical_effective_pairs_and_hidden_settings(app, client, tmp_path):
+    setup_dataset(app, tmp_path)
+    headers = authenticated(client)
+    same_buy_hold = comparison_payload(strategy_a="buy_and_hold", strategy_b="buy_and_hold", sell_percentage=None, short_window_b=None, long_window_b=None)
+    assert client.post("/api/experiments/run", headers=headers, json=same_buy_hold).status_code == 400
+    same_cross = comparison_payload(strategy_a="moving_average_crossover", strategy_b="moving_average_crossover", short_window_a=1, long_window_a=2)
+    same_cross.pop("short_window_a", None)
+    same_cross.pop("long_window_a", None)
+    same_cross["short_window_a"] = 1
+    same_cross["long_window_a"] = 2
+    assert client.post("/api/experiments/run", headers=headers, json=same_cross).status_code == 400
+    irrelevant_bh = payload(strategy="buy_and_hold", sell_percentage=50)
+    assert client.post("/api/experiments/run", headers=headers, json=irrelevant_bh).status_code == 400
+
+
+def test_comparison_child_failure_saves_neither_run_and_retry_does_not_recalculate(app, client, tmp_path, monkeypatch):
+    setup_dataset(app, tmp_path)
+    headers = authenticated(client)
+    with sqlite3.connect(app.config["DATABASE_PATH"]) as connection:
+        connection.execute("CREATE TRIGGER fail_strategy_b BEFORE INSERT ON experiment_metrics WHEN NEW.strategy_role = 'B' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END")
+    calls = 0
+    calculate = services.calculate_run
+
+    def counted(settings):
+        nonlocal calls
+        calls += 1
+        return calculate(settings)
+
+    monkeypatch.setattr(services, "calculate_run", counted)
+    first = client.post("/api/experiments/run", headers=headers, json=comparison_payload())
+    assert first.status_code == 200
+    assert first.json["saved"] is False
+    assert len(first.json["result"]["runs"]) == 2
+    with sqlite3.connect(app.config["DATABASE_PATH"]) as connection:
+        assert connection.execute("SELECT count(*) FROM experiments").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM experiment_runs").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM experiment_transactions").fetchone()[0] == 0
+    with sqlite3.connect(app.config["DATABASE_PATH"]) as connection:
+        connection.execute("DROP TRIGGER fail_strategy_b")
+    retried = client.post(
+        f"/api/experiments/run/{comparison_payload()['request_id']}/retry-save",
+        headers=headers, json={"experiment_name": "Independent A B comparison"},
+    )
+    assert retried.status_code == 201
+    assert len(retried.json["experiment"]["runs"]) == 2
+    assert calls == 1
+
+
+def test_failure_in_strategy_b_creates_no_partial_or_single_result(app, client, tmp_path):
+    setup_dataset(app, tmp_path)
+    headers = authenticated(client)
+    request = comparison_payload(long_window_b=999)
+    response = client.post("/api/experiments/run", headers=headers, json=request)
+    assert response.status_code == 400
+    assert "Strategy B" in response.json["error"]
+    with sqlite3.connect(app.config["DATABASE_PATH"]) as connection:
+        assert connection.execute("SELECT count(*) FROM experiments").fetchone()[0] == 0
+        assert connection.execute("SELECT count(*) FROM experiment_runs").fetchone()[0] == 0
+
+
+def test_failed_v2_comparison_migration_rolls_back_without_schema_changes(tmp_path, monkeypatch):
+    database_path = tmp_path / "rollback-v2.sqlite3"
+    backend = Path(__file__).resolve().parents[2] / "src" / "strategylab" / "backend"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript((backend / "schema.sql").read_text(encoding="utf-8"))
+        connection.executescript((backend / "migrations" / "002_experiments.sql").read_text(encoding="utf-8"))
+        connection.execute("INSERT INTO users(email, password_hash, created_at) VALUES ('kept@example.com', 'hash', 1)")
+        connection.execute("PRAGMA user_version = 2")
+    bad_migration = tmp_path / "bad-v3.sql"
+    bad_migration.write_text("BEGIN IMMEDIATE;\nCREATE TABLE partial_v3 (id INTEGER);\nTHIS IS NOT SQL;", encoding="utf-8")
+    monkeypatch.setattr("strategylab.backend.db.COMPARISONS_MIGRATION_PATH", bad_migration)
+    with pytest.raises(sqlite3.OperationalError):
+        init_database(database_path)
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("SELECT email FROM users").fetchone()[0] == "kept@example.com"
+        assert connection.execute("SELECT 1 FROM sqlite_master WHERE name='partial_v3'").fetchone() is None
+        assert connection.execute("SELECT 1 FROM sqlite_master WHERE name='experiments_v2'").fetchone() is None
+
+
+def test_migration_v2_preserves_saved_outputs_and_backfills_only_strategy_a(tmp_path):
+    database_path = tmp_path / "saved-v2.sqlite3"
+    backend = Path(__file__).resolve().parents[2] / "src" / "strategylab" / "backend"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript((backend / "schema.sql").read_text(encoding="utf-8"))
+        connection.executescript((backend / "migrations" / "002_experiments.sql").read_text(encoding="utf-8"))
+        connection.execute("INSERT INTO users(email, password_hash, created_at) VALUES ('kept@example.com', 'hash', 1)")
+        connection.execute("INSERT INTO sessions(user_id, token_digest, created_at, last_activity, expires_at) VALUES (1, 'digest', 1, 1, 999999)")
+        connection.execute("INSERT INTO run_requests(user_id, request_id, request_hash, calculation_hash, status, created_at, updated_at) VALUES (1, 'request', 'hash', 'calc', 'completed', 2, 3)")
+        connection.execute("INSERT INTO experiments(user_id, request_id, name, name_key, strategy, dataset_id, dataset_version, snapshot_id, start_date, end_date, starting_balance, buy_percentage, fee_percentage, calculation_version, engine_version, completed_at) VALUES (1, 'request', 'Legacy', 'legacy', 'buy_and_hold', 'iitu-lse', '2020-2024-v1', 'snapshot', '2020-01-02', '2020-01-03', 1000, 50, 0, 'buy-and-hold-1', 'pure-python-1', 123)")
+        connection.execute("INSERT INTO experiment_transactions(experiment_id, sequence, execution_date, action, quantity, execution_price, transaction_value, fee) VALUES (1, 1, '2020-01-02', 'buy', 50, 10, 500, 0)")
+        connection.execute("INSERT INTO experiment_values(experiment_id, trading_date, cash, quantity, holdings_value, investment_value) VALUES (1, '2020-01-02', 500, 50, 500, 1000)")
+        connection.execute("INSERT INTO experiment_metrics(experiment_id, metric_key, metric_value, undefined_reason) VALUES (1, 'profit_loss', 0, NULL)")
+        connection.execute("UPDATE run_requests SET experiment_id = 1 WHERE request_id = 'request'")
+        connection.execute("PRAGMA user_version = 2")
+    init_database(database_path)
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert connection.execute("SELECT id, name, completed_at FROM experiments").fetchone() == (1, "Legacy", 123)
+        assert connection.execute("SELECT role, strategy, calculation_version FROM experiment_runs").fetchone() == ("A", "buy_and_hold", "buy-and-hold-1")
+        assert connection.execute("SELECT count(*) FROM experiment_runs WHERE role = 'B'").fetchone()[0] == 0
+        assert connection.execute("SELECT transaction_value FROM experiment_transactions WHERE experiment_id = 1 AND strategy_role = 'A'").fetchone()[0] == 500
+        assert connection.execute("SELECT investment_value FROM experiment_values WHERE experiment_id = 1 AND strategy_role = 'A'").fetchone()[0] == 1000
+        assert connection.execute("SELECT metric_value FROM experiment_metrics WHERE experiment_id = 1 AND strategy_role = 'A'").fetchone()[0] == 0
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert len(list(tmp_path.glob("saved-v2.sqlite3.pre-v3-*.bak"))) == 1
 
 
 def test_account_ownership_history_search_sort_rename_and_delete(app, client, tmp_path):
@@ -364,7 +560,7 @@ def test_migration_preserves_existing_users_and_sessions(tmp_path):
         connection.execute("INSERT INTO sessions(user_id, token_digest, created_at, last_activity, expires_at) VALUES (1, 'digest', 1, 1, 999999)")
     init_database(database_path)
     with sqlite3.connect(database_path) as connection:
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 3
         assert connection.execute("SELECT email FROM users").fetchone()[0] == "kept@example.com"
         assert connection.execute("SELECT token_digest FROM sessions").fetchone()[0] == "digest"
         assert connection.execute("SELECT count(*) FROM experiments").fetchone()[0] == 0

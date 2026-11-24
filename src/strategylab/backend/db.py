@@ -6,9 +6,10 @@ from datetime import datetime, timezone
 
 from flask import current_app, g
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 MIGRATION_PATH = Path(__file__).with_name("migrations") / "002_experiments.sql"
+COMPARISONS_MIGRATION_PATH = Path(__file__).with_name("migrations") / "003_strategy_comparisons.sql"
 
 
 def connect_database(database_path: str | Path) -> sqlite3.Connection:
@@ -29,9 +30,9 @@ def init_database(database_path: str | Path) -> None:
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
         ).fetchone() is not None
 
-        if version not in (0, 1, SCHEMA_VERSION):
+        if version not in (0, 1, 2, SCHEMA_VERSION):
             raise RuntimeError(
-                f"Database schema version {version} is unsupported; expected 1 or {SCHEMA_VERSION}. "
+                f"Database schema version {version} is unsupported; expected 1, 2 or {SCHEMA_VERSION}. "
                 "The database was left unchanged."
             )
         if version == 0 and has_user_tables:
@@ -62,7 +63,24 @@ def init_database(database_path: str | Path) -> None:
                     backup_connection.close()
             migration = MIGRATION_PATH.read_text(encoding="utf-8")
             connection.executescript("BEGIN IMMEDIATE;\n" + migration + "\nPRAGMA user_version = 2;\nCOMMIT;")
-        if SCHEMA_VERSION == 2:
+            version = 2
+        if version == 2:
+            if existed_before:
+                backup_stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+                backup_path = path.with_name(f"{path.name}.pre-v3-{backup_stamp}.bak")
+                backup_connection = sqlite3.connect(str(backup_path))
+                try:
+                    connection.backup(backup_connection)
+                except Exception:
+                    backup_connection.close()
+                    backup_path.unlink(missing_ok=True)
+                    raise
+                finally:
+                    backup_connection.close()
+            migration = COMPARISONS_MIGRATION_PATH.read_text(encoding="utf-8")
+            connection.executescript(migration)
+            version = 3
+        if version == SCHEMA_VERSION:
             connection.execute("UPDATE run_requests SET status = 'interrupted', updated_at = created_at WHERE status = 'running'")
             connection.commit()
     except Exception:

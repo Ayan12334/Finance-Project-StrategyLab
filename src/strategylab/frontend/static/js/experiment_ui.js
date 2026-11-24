@@ -1,6 +1,8 @@
 import { ApiError, delete_json, get_json, patch_json, send_json } from "./api.js";
-import { dataset_selection, prepare_fresh_setup, reset_dataset_workspace, set_chart_experiment_title, show_saved_price_chart } from "./dataset_ui.js";
+import { await_valid_dataset_period, dataset_selection, prepare_fresh_setup, reset_dataset_workspace, set_chart_experiment_title, show_saved_price_chart } from "./dataset_ui.js";
+import { format_display_date } from "./period_selection.js";
 import { save_workspace, stored_workspace } from "./tab_ownership.js";
+import { bind_experiment_navigation, switch_workspace, draft_mode_requires_confirmation, is_operation_current, restore_setup_draft, setup_action_for_mode } from "./experiment_state.js";
 
 const RETENTION_TEXT = "Temporary calculated output is kept on this server for up to 15 minutes and at most 16 unsaved experiments. It is lost earlier if the server restarts or the cache fills. Retry saving before it expires; StrategyLab will not recalculate it.";
 const METRIC_LABELS = {
@@ -19,7 +21,7 @@ const METRIC_DESCRIPTIONS = {
   maximum_drawdown: "Largest peak-to-trough loss magnitude, including starting cash as the initial peak.",
   daily_volatility: "Population standard deviation (ddof=0) of portfolio daily returns, including the first selected day's return from starting cash.",
   total_fees: "Fees actually charged at the fixed 0% rate.",
-  number_of_transactions: "Executed purchases and sales; the initial purchase counts once.",
+  number_of_transactions: "Each executed purchase or sale counts once; zero transactions is valid.",
 };
 const selectors = {
   price_workspace: document.querySelector("#price-workspace"),
@@ -30,6 +32,16 @@ const selectors = {
   balance: document.querySelector("#starting-balance"),
   percentage: document.querySelector("#buy-percentage"),
   strategy: document.querySelector("#strategy-select"),
+  sell_percentage: document.querySelector("#sell-percentage"),
+  short_window: document.querySelector("#short-window"),
+  long_window: document.querySelector("#long-window"),
+  strategy_a: document.querySelector("#strategy-a-select"),
+  strategy_b: document.querySelector("#strategy-b-select"),
+  shared_sell: document.querySelector("#shared-sell-percentage"),
+  short_window_a: document.querySelector("#short-window-a"),
+  long_window_a: document.querySelector("#long-window-a"),
+  short_window_b: document.querySelector("#short-window-b"),
+  long_window_b: document.querySelector("#long-window-b"),
   run: document.querySelector("#run-experiment"),
   progress: document.querySelector("#run-progress"),
   setup_error: document.querySelector("#setup-error"),
@@ -58,6 +70,8 @@ let pending_confirm = null;
 let wired = false;
 let running = false;
 let uncertain_request = false;
+let active_transaction_role = "A";
+let result_visibility = { A: true, B: true };
 
 function current() {
   return Boolean(active_token && is_session_current());
@@ -68,9 +82,10 @@ function operation_snapshot(experiment_id = current_experiment?.id ?? null) {
 }
 
 function operation_is_current(snapshot, { check_experiment = true, check_view = true } = {}) {
-  return current() && snapshot.token === active_token && snapshot.generation === request_generation
-    && (!check_experiment || snapshot.experiment_id === (current_experiment?.id ?? null))
-    && (!check_view || snapshot.view === workspace_view);
+  return is_operation_current(snapshot, {
+    session_current: current(), token: active_token, generation: request_generation,
+    experiment_id: current_experiment?.id ?? null, view: workspace_view,
+  }, { check_experiment, check_view });
 }
 
 function workspace_state() {
@@ -85,14 +100,16 @@ function save_state() {
   state.experiment_draft = draft ? { ...draft } : null;
   state.saved_experiment_id = current_experiment?.id || null;
   state.run_pending = running;
+  state.result_visibility = { ...result_visibility };
   save_workspace(state);
 }
 
 function show_workspace(view) {
-  workspace_view = view;
-  selectors.price_workspace.hidden = view !== "chart";
-  selectors.setup_workspace.hidden = view !== "setup";
-  selectors.results_workspace.hidden = view !== "results";
+  workspace_view = switch_workspace(view, workspace_view, {
+    chart: selectors.price_workspace,
+    setup: selectors.setup_workspace,
+    results: selectors.results_workspace,
+  }, window.requestAnimationFrame.bind(window));
   document.querySelector("#toggle-history").hidden = false;
 }
 
@@ -107,7 +124,7 @@ function can_run() {
 }
 
 function set_draft_name(name) {
-  if (!draft) draft = {};
+  if (!draft) draft = { experiment_type: "single", experiment_name: "", starting_balance: "", buy_percentage: "", request_id: null };
   draft.experiment_name = name;
   selectors.name.value = name;
   set_chart_experiment_title(name);
@@ -206,21 +223,46 @@ function show_chart_workspace() {
 function show_setup_workspace() {
   show_workspace("setup");
   set_setup_error("");
-  selectors.name.value = draft?.experiment_name || "";
-  selectors.balance.value = draft?.starting_balance ?? "";
-  selectors.percentage.value = draft?.buy_percentage ?? "";
-  selectors.strategy.value = "buy_and_hold";
+  const comparison = restore_setup_draft(draft, selectors);
+  document.querySelector("#experiment-type-heading").textContent = comparison ? "Compare strategies" : "Test a strategy";
+  document.querySelector("#single-strategy-settings").hidden = comparison;
+  document.querySelector("#comparison-settings").hidden = !comparison;
+  update_strategy_fields();
   refresh_setup_dataset_fields();
   can_run();
   save_state();
+}
+
+function update_strategy_fields() {
+  const comparison = draft?.experiment_type === "comparison";
+  if (!comparison) {
+    const crossover = selectors.strategy.value === "moving_average_crossover";
+    document.querySelector("#single-crossover-settings").hidden = !crossover;
+    selectors.sell_percentage.required = crossover;
+    selectors.short_window.required = crossover;
+    selectors.long_window.required = crossover;
+    document.querySelector("#setup-caveat").textContent = crossover
+      ? "Crossover averages use available earlier closing prices to initialise their averages. It may buy at the first selected opening if the initial condition is satisfied; otherwise it waits. Later close-based signals execute at the next selected opening and can trigger partial purchases and sales. Remaining holdings are valued at the final close without forced sale. Spread and slippage are not modelled."
+      : "Buy and hold buys the selected share of available cash at the first selected opening. Remaining cash stays uninvested. Holdings are valued at selected closes and kept at the end without forced sale. Spread and slippage are not modelled.";
+    return;
+  }
+  const a_crossover = selectors.strategy_a.value === "moving_average_crossover";
+  const b_crossover = selectors.strategy_b.value === "moving_average_crossover";
+  document.querySelector("#strategy-a-windows").hidden = !a_crossover;
+  document.querySelector("#strategy-b-windows").hidden = !b_crossover;
+  document.querySelector("#shared-sell-label").hidden = !(a_crossover || b_crossover);
+  selectors.shared_sell.required = a_crossover || b_crossover;
+  document.querySelector("#setup-caveat").textContent = a_crossover || b_crossover
+    ? "Each strategy starts with its own full balance. Crossover uses available earlier closing prices to initialise its averages; it may buy at the first selected opening if the initial condition is satisfied, otherwise it waits. Later close-based signals execute at the next selected opening and can trigger partial purchases and sales. Buy and hold buys at the first selected opening. Remaining holdings are valued at the final close without forced sale. Spread and slippage are not modelled."
+    : "Each strategy starts with its own full balance. Buy and hold buys the selected share of available cash at the first selected opening. Remaining cash stays uninvested. Holdings are valued at selected closes and kept at the end without forced sale. Spread and slippage are not modelled.";
 }
 
 function refresh_setup_dataset_fields() {
   const selection = dataset_selection();
   document.querySelector("#setup-dataset").value = selection?.dataset_id || "IITU — unavailable";
   document.querySelector("#setup-version").value = selection?.dataset_version || "";
-  document.querySelector("#setup-start").value = selection?.start_date || "";
-  document.querySelector("#setup-end").value = selection?.end_date || "";
+  document.querySelector("#setup-start").value = format_display_date(selection?.start_date) || "";
+  document.querySelector("#setup-end").value = format_display_date(selection?.end_date) || "";
 }
 
 function format_money(value) {
@@ -244,32 +286,29 @@ function result_fields(experiment, saved) {
       starting_balance: experiment.starting_balance,
       buy_percentage: experiment.buy_percentage,
       fee_percentage: experiment.fee_percentage,
-      metrics: experiment.metrics,
-      daily_values: experiment.daily_values.map((row) => ({ trading_date: row.trading_date, investment_value: row.investment_value })),
-      transactions: experiment.transactions,
+      experiment_type: experiment.experiment_type,
+      runs: experiment.runs,
     };
   }
   return {
     ...experiment.settings,
     name: draft?.experiment_name || "Unsaved experiment",
-    metrics: experiment.result.metrics,
-    daily_values: experiment.result.daily_values,
-    transactions: experiment.result.transactions,
+    runs: experiment.result.runs,
   };
 }
 
 function render_investment_chart(experiment) {
   const element = document.querySelector("#investment-chart");
-  const rows = experiment.daily_values;
-  const trace = {
-    x: rows.map((row) => row.trading_date),
-    y: rows.map((row) => row.investment_value),
-    type: "scatter",
-    mode: "lines",
-    line: { color: "#55d28a", width: 2.5 },
-    name: "Strategy A — Buy and hold",
-    hovertemplate: "%{x|%d %b %Y}<br>Investment value: £%{y:.2f}<extra></extra>",
-  };
+  const colours = ["#55d28a", "#6bb5ff"];
+  const traces = experiment.runs.map((run, index) => ({
+    x: run.daily_values.map((row) => row.trading_date),
+    y: run.daily_values.map((row) => row.investment_value),
+    type: "scatter", mode: "lines",
+    line: { color: colours[index], width: 2.5 },
+    visible: result_visibility[run.role] === false ? "legendonly" : true,
+    name: `Strategy ${run.role} — ${strategy_description(run)}`,
+    hovertemplate: "%{x|%d/%m/%Y}<br>Cash plus holdings: £%{y:.2f}<extra></extra>",
+  }));
   const layout = {
     autosize: true,
     paper_bgcolor: "#141b16",
@@ -277,12 +316,19 @@ function render_investment_chart(experiment) {
     font: { family: '"Segoe UI", Arial, sans-serif', color: "#dce7df" },
     margin: { l: 75, r: 24, t: 24, b: 58 },
     hovermode: "x unified",
-    xaxis: { type: "date", title: { text: "Selected trading date" }, gridcolor: "#29362e", linecolor: "#45564b" },
+    xaxis: { type: "date", tickformat: "%d/%m/%Y", title: { text: "Selected trading date" }, gridcolor: "#29362e", linecolor: "#45564b" },
     yaxis: { title: { text: "Investment value (GBP)" }, tickprefix: "£", tickformat: ".2f", gridcolor: "#29362e", linecolor: "#45564b", zeroline: false },
   };
   const config = { responsive: true, scrollZoom: true, displaylogo: false, modeBarButtonsToRemove: ["select2d", "lasso2d", "autoScale2d", "sendChartToCloud"] };
-  void window.Plotly.react(element, [trace], layout, config).then(() => window.Plotly.Plots.resize(element));
-  document.querySelector("#strategy-line-visible").checked = true;
+  void window.Plotly.react(element, traces, layout, config).then(() => window.Plotly.Plots.resize(element));
+  document.querySelector("#strategy-line-visible").checked = result_visibility.A !== false;
+  document.querySelector("#strategy-b-line-label").hidden = experiment.runs.length < 2;
+  document.querySelector("#strategy-b-line-visible").checked = result_visibility.B !== false;
+}
+
+function strategy_description(run) {
+  if (run.strategy === "buy_and_hold") return "Buy and hold";
+  return `Moving-average crossover (${run.short_window}/${run.long_window}; sell ${run.sell_percentage}%)`;
 }
 
 function render_results(experiment, saved) {
@@ -290,9 +336,17 @@ function render_results(experiment, saved) {
   document.querySelector("#results-name").textContent = fields.name;
   document.querySelector("#results-state").textContent = saved ? "Saved" : experiment.error ? `Not saved — ${experiment.error}` : "Not saved";
   document.querySelector("#results-state").hidden = false;
-  document.querySelector("#results-summary").textContent = `${fields.dataset_id} · ${fields.dataset_version} · ${fields.start_date} to ${fields.end_date} · Starting balance ${format_money(fields.starting_balance)} · Buy and hold · ${fields.buy_percentage}% allocation · 0% fee`;
+  const run_a = fields.runs[0];
+  const run_b = fields.runs[1] || null;
+  const no_sell_note = fields.runs.some((run) => run.strategy === "buy_and_hold") ? " Buy and hold does not use a sell rule." : "";
+  document.querySelector("#results-summary").textContent = `${fields.dataset_id} · ${fields.dataset_version} · ${format_display_date(fields.start_date)} to ${format_display_date(fields.end_date)} · Each strategy starts with ${format_money(fields.starting_balance)} · ${fields.buy_percentage}% buy allocation · fixed 0% fee.${no_sell_note}`;
+  document.querySelector("#strategy-a-heading").textContent = `Strategy A — ${strategy_description(run_a)}`;
+  document.querySelector("#strategy-b-heading").hidden = !run_b;
+  if (run_b) document.querySelector("#strategy-b-heading").textContent = `Strategy B — ${strategy_description(run_b)}`;
   const metrics = document.querySelector("#metrics-rows");
   metrics.replaceChildren();
+  const warnings = document.querySelector("#run-warnings");
+  warnings.textContent = fields.runs.flatMap((run) => (run.warnings || []).map((warning) => `Strategy ${run.role}: ${warning}`)).join(" ");
   for (const [key, label] of Object.entries(METRIC_LABELS)) {
     const row = document.createElement("tr");
     const measure = document.createElement("th");
@@ -302,20 +356,47 @@ function render_results(experiment, saved) {
     const explanation = document.createElement("small");
     explanation.textContent = METRIC_DESCRIPTIONS[key];
     measure.append(title, explanation);
-    const value = document.createElement("td");
-    const metric = Number(fields.metrics[key]);
-    value.textContent = key === "final_investment_value" || key === "profit_loss" || key === "total_fees"
-      ? format_money(metric)
-      : key === "number_of_transactions" ? String(metric) : `${metric.toFixed(2)}%`;
-    row.append(measure, value);
+    row.append(measure);
+    for (const run of fields.runs) {
+      const value = document.createElement("td");
+      const metric = Number(run.metrics[key]);
+      value.textContent = key === "final_investment_value" || key === "profit_loss" || key === "total_fees"
+        ? format_money(metric)
+        : key === "number_of_transactions" ? String(metric) : `${metric.toFixed(2)}%`;
+      row.append(value);
+    }
     metrics.append(row);
   }
+  const transaction_tabs = document.querySelector("#transaction-tabs");
+  transaction_tabs.hidden = !run_b;
+  active_transaction_role = "A";
+  result_visibility = workspace_state().result_visibility || { A: true, B: true };
+  render_transactions(fields.runs);
+  render_investment_chart(fields);
+  const retry = document.querySelector("#retry-save");
+  const retention = document.querySelector("#unsaved-retention");
+  retry.hidden = saved;
+  retention.hidden = saved;
+  if (!saved) {
+    retention.textContent = `${RETENTION_TEXT} Time remaining: ${Math.ceil(experiment.retention_seconds / 60)} minute(s).`;
+    retry.disabled = experiment.retention_seconds <= 0;
+  }
+  show_workspace("results");
+  if (!saved) selectors.rename_button.disabled = false;
+}
+
+function render_transactions(runs) {
+  const role = runs.length > 1 ? active_transaction_role : "A";
+  const run = runs.find((item) => item.role === role) || runs[0];
   const transaction_rows = document.querySelector("#transaction-rows");
+  const empty = document.querySelector("#transaction-empty");
   transaction_rows.replaceChildren();
-  for (const transaction of fields.transactions) {
+  empty.hidden = run.transactions.length > 0;
+  empty.textContent = `Strategy ${run.role} completed with no executed transactions; its cash remained available and its full selected period is shown.`;
+  for (const transaction of run.transactions) {
     const row = document.createElement("tr");
     const values = [
-      transaction.execution_date,
+      format_display_date(transaction.execution_date),
       transaction.action === "buy" ? "Buy" : "Sell",
       format_quantity(transaction.quantity),
       `£${Number(transaction.execution_price).toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`,
@@ -329,17 +410,6 @@ function render_results(experiment, saved) {
     }
     transaction_rows.append(row);
   }
-  render_investment_chart(fields);
-  const retry = document.querySelector("#retry-save");
-  const retention = document.querySelector("#unsaved-retention");
-  retry.hidden = saved;
-  retention.hidden = saved;
-  if (!saved) {
-    retention.textContent = `${RETENTION_TEXT} Time remaining: ${Math.ceil(experiment.retention_seconds / 60)} minute(s).`;
-    retry.disabled = experiment.retention_seconds <= 0;
-  }
-  show_workspace("results");
-  if (!saved) selectors.rename_button.disabled = false;
 }
 
 function show_unsaved_result(response) {
@@ -506,7 +576,16 @@ async function retry_save() {
       current_experiment = response.experiment;
       unsaved_output = null;
       draft = null;
-      render_results(current_experiment, true);
+      show_chart_workspace();
+      set_chart_experiment_title(current_experiment.name);
+      selectors.rename_button.disabled = false;
+      selectors.view_button.disabled = false;
+      const saved_experiment = current_experiment;
+      const saved_snapshot = operation_snapshot(saved_experiment.id);
+      await show_saved_price_chart(saved_experiment, () => operation_is_current(saved_snapshot)).catch((error) => {
+        if (operation_is_current(saved_snapshot)) document.querySelector("#dataset-status").textContent = error.message;
+      });
+      if (!operation_is_current(saved_snapshot)) return;
       save_state();
       await load_history();
     }
@@ -537,10 +616,82 @@ function validate_form() {
   if (name.length > 100) issues.push("Experiment name must be 100 characters or fewer.");
   if (!balance_text || !Number.isFinite(balance) || balance <= 0) issues.push("Starting balance must be a positive finite GBP amount.");
   if (!percentage_text || !Number.isFinite(percentage) || percentage <= 0 || percentage > 100) issues.push("Buy percentage must be greater than 0 and at most 100.");
-  if (selectors.strategy.value !== "buy_and_hold") issues.push("Choose Buy and hold only.");
+  const comparison = draft?.experiment_type === "comparison";
+  const strategies = comparison ? [selectors.strategy_a.value, selectors.strategy_b.value] : [selectors.strategy.value];
+  if (strategies.some((strategy) => !strategy)) issues.push("Choose a strategy for both A and B.");
+  const crossover = strategies.includes("moving_average_crossover");
+  const sell_text = comparison ? selectors.shared_sell.value : selectors.sell_percentage.value;
+  const sell = Number(sell_text);
+  if (crossover && (!sell_text || !Number.isFinite(sell) || sell <= 0 || sell > 100)) issues.push("Sell percentage must be greater than 0 and at most 100.");
+  const windows = [];
+  for (let index = 0; index < strategies.length; index += 1) {
+    if (strategies[index] !== "moving_average_crossover") { windows.push(null); continue; }
+    const suffix = comparison ? (index === 0 ? "-a" : "-b") : "";
+    const short_text = document.querySelector(`#short-window${suffix}`).value;
+    const long_text = document.querySelector(`#long-window${suffix}`).value;
+    const short_value = Number(short_text);
+    const long_value = Number(long_text);
+    if (!short_text || !Number.isInteger(short_value) || short_value < 1) issues.push(`Strategy ${index === 0 ? "A" : "B"} short average length must be a positive whole number.`);
+    if (!long_text || !Number.isInteger(long_value) || long_value < 1 || short_value >= long_value) issues.push(`Strategy ${index === 0 ? "A" : "B"} long average length must be a whole number greater than its short length.`);
+    windows.push([short_value, long_value]);
+  }
+  if (comparison && strategies[0] && strategies[0] === strategies[1]) {
+    if (strategies[0] === "buy_and_hold" || (windows[0] && windows[1] && windows[0][0] === windows[1][0] && windows[0][1] === windows[1][1])) {
+      issues.push("Strategy A and Strategy B must use different effective strategies or settings.");
+    }
+  }
   const selection = dataset_selection();
   if (!selection) issues.push("Select an available ETF and valid date range first.");
-  return { issues, name, balance, percentage, selection };
+  return { issues, name, balance, percentage, selection, comparison, strategies, sell, windows };
+}
+
+function save_draft_fields() {
+  if (!draft || workspace_view !== "setup") return;
+  draft.experiment_name = selectors.name.value;
+  draft.starting_balance = selectors.balance.value;
+  draft.buy_percentage = selectors.percentage.value;
+  if (draft.experiment_type === "comparison") {
+    draft.strategy_a = selectors.strategy_a.value;
+    draft.strategy_b = selectors.strategy_b.value;
+    draft.sell_percentage = selectors.shared_sell.value;
+    draft.short_window_a = selectors.short_window_a.value;
+    draft.long_window_a = selectors.long_window_a.value;
+    draft.short_window_b = selectors.short_window_b.value;
+    draft.long_window_b = selectors.long_window_b.value;
+  } else {
+    draft.strategy = selectors.strategy.value;
+    if (selectors.strategy.value === "moving_average_crossover") {
+      draft.sell_percentage = selectors.sell_percentage.value;
+      draft.short_window = selectors.short_window.value;
+      draft.long_window = selectors.long_window.value;
+    }
+  }
+  draft.request_id = null;
+  save_state();
+  can_run();
+}
+
+async function begin_fresh_setup(mode) {
+  if (!await await_valid_dataset_period()) return;
+  if (running) return;
+  const setup_action = setup_action_for_mode(mode, draft, workspace_view);
+  if (setup_action === "restore") {
+    show_setup_workspace();
+    return;
+  }
+  if (setup_action === "confirm") {
+    const message = draft?.experiment_type !== mode
+      ? "Discard this draft and open fresh settings in the other experiment mode?"
+      : "Discard this unfinished setup and open fresh settings?";
+    if (!await ask_confirm(message)) return;
+  }
+  if (unsaved_output && !await ask_confirm("Discard the unsaved result and open a fresh setup?")) return;
+  const saved_context = current_experiment;
+  current_experiment = null;
+  unsaved_output = null;
+  draft = { experiment_type: mode, experiment_name: "", starting_balance: "", buy_percentage: "", request_id: null };
+  prepare_fresh_setup(saved_context);
+  show_setup_workspace();
 }
 
 function show_validation_issues(issues) {
@@ -559,7 +710,8 @@ function show_validation_issues(issues) {
 async function submit_experiment(event) {
   event.preventDefault();
   if (running && !uncertain_request) return;
-  const { issues, name, balance, percentage, selection } = validate_form();
+  if (!await await_valid_dataset_period()) return;
+  const { issues, name, balance, percentage, selection, comparison, strategies, sell, windows } = validate_form();
   if (issues.length) {
     show_validation_issues(issues);
     return;
@@ -569,9 +721,12 @@ async function submit_experiment(event) {
   uncertain_request = false;
   const generation = ++request_generation;
   const request_id = draft?.request_id || new_request_id();
-  draft = { experiment_name: name, starting_balance: String(balance), buy_percentage: String(percentage), request_id };
+  draft = {
+    ...draft, experiment_type: comparison ? "comparison" : "single", experiment_name: name,
+    starting_balance: String(balance), buy_percentage: String(percentage), request_id,
+  };
   selectors.progress.hidden = false;
-  selectors.progress.textContent = "Computing your experiment. Please wait.";
+  selectors.progress.textContent = comparison ? "Computing both independent strategy runs. Please wait." : "Computing your experiment. Please wait.";
   selectors.form.querySelectorAll("input, select, button").forEach((control) => { control.disabled = true; });
   document.querySelector("#setup-back").disabled = true;
   document.querySelector("#setup-cancel").disabled = true;
@@ -586,7 +741,7 @@ async function submit_experiment(event) {
   const request_payload = {
     request_id,
     experiment_name: name,
-    strategy: "buy_and_hold",
+    experiment_type: comparison ? "comparison" : "single",
     dataset_id: selection.dataset_id,
     dataset_version: selection.dataset_version,
     start_date: selection.start_date,
@@ -594,6 +749,24 @@ async function submit_experiment(event) {
     starting_balance: balance,
     buy_percentage: percentage,
   };
+  if (comparison) {
+    request_payload.strategy_a = strategies[0];
+    request_payload.strategy_b = strategies[1];
+    if (strategies.includes("moving_average_crossover")) request_payload.sell_percentage = sell;
+    for (let index = 0; index < strategies.length; index += 1) {
+      if (strategies[index] !== "moving_average_crossover") continue;
+      const suffix = index === 0 ? "a" : "b";
+      request_payload[`short_window_${suffix}`] = windows[index][0];
+      request_payload[`long_window_${suffix}`] = windows[index][1];
+    }
+  } else {
+    request_payload.strategy = strategies[0];
+    if (strategies[0] === "moving_average_crossover") {
+      request_payload.sell_percentage = sell;
+      request_payload.short_window = windows[0][0];
+      request_payload.long_window = windows[0][1];
+    }
+  }
   try {
     const response = await send_json("/api/experiments/run", request_payload, active_token, true);
     if (!current() || generation !== request_generation) return;
@@ -712,25 +885,23 @@ export function start_experiment_ui(session_token, session_is_current) {
     wired = true;
     selectors.name.addEventListener("input", () => set_draft_name(selectors.name.value));
     document.addEventListener("strategylab:dataset-ready", () => { if (workspace_view === "setup") refresh_setup_dataset_fields(); });
-    selectors.balance.addEventListener("input", () => { if (draft) draft.starting_balance = selectors.balance.value; save_state(); });
-    selectors.percentage.addEventListener("input", () => { if (draft) draft.buy_percentage = selectors.percentage.value; save_state(); });
+    for (const control of [selectors.balance, selectors.percentage, selectors.sell_percentage, selectors.short_window, selectors.long_window,
+      selectors.strategy_a, selectors.strategy_b, selectors.shared_sell, selectors.short_window_a, selectors.long_window_a, selectors.short_window_b, selectors.long_window_b]) {
+      control.addEventListener("input", () => save_draft_fields());
+      control.addEventListener("change", () => { update_strategy_fields(); save_draft_fields(); });
+    }
+    selectors.strategy.addEventListener("change", () => { update_strategy_fields(); save_draft_fields(); });
     selectors.form.addEventListener("submit", (event) => void submit_experiment(event));
-    document.querySelector("#test-strategy").addEventListener("click", async () => {
-      if (!dataset_selection()) {
-        window.dispatchEvent(new CustomEvent("strategylab:message", { detail: { title: "Select an ETF first", message: "Choose the available IITU dataset and a valid trading-date range before starting a test." } }));
-        return;
-      }
-      if (draft && !unsaved_output) {
-        show_setup_workspace();
-        return;
-      }
-      if (unsaved_output && !await ask_confirm("Discard this unsaved result and start a fresh setup?")) return;
-      const saved_context = current_experiment;
-      current_experiment = null;
-      unsaved_output = null;
-      draft = { experiment_name: "", starting_balance: "", buy_percentage: "", request_id: null };
-      prepare_fresh_setup(saved_context);
-      show_setup_workspace();
+    bind_experiment_navigation({
+      test_button: document.querySelector("#test-strategy"),
+      compare_button: document.querySelector("#compare-strategies"),
+      get_selection: dataset_selection,
+      await_valid_period: await_valid_dataset_period,
+      begin_setup: begin_fresh_setup,
+      show_missing_dataset: (mode) => window.dispatchEvent(new CustomEvent("strategylab:message", { detail: {
+        title: "Select an ETF first",
+        message: `Choose the available IITU dataset and a valid trading-date range before starting ${mode === "single" ? "a test" : "a comparison"}.`,
+      } })),
     });
     document.querySelector("#setup-back").addEventListener("click", () => { show_chart_workspace(); save_state(); });
     document.querySelector("#setup-cancel").addEventListener("click", async () => {
@@ -741,7 +912,7 @@ export function start_experiment_ui(session_token, session_is_current) {
         save_state();
       }
     });
-    document.querySelector("#compare-from-setup").addEventListener("click", () => window.dispatchEvent(new CustomEvent("strategylab:message", { detail: { title: "Comparison coming later", message: "The current setup is still available. Comparison mode will be added in a later stage." } })));
+    document.querySelector("#compare-from-setup").addEventListener("click", () => void begin_fresh_setup("comparison"));
     document.querySelector("#chart-rename").addEventListener("click", open_rename_dialog);
     document.querySelector("#results-rename").addEventListener("click", open_rename_dialog);
     document.querySelector("#chart-view-results").addEventListener("click", () => {
@@ -759,7 +930,18 @@ export function start_experiment_ui(session_token, session_is_current) {
       if (operation_is_current(snapshot)) save_state();
     });
     document.querySelector("#retry-save").addEventListener("click", () => void retry_save());
-    document.querySelector("#strategy-line-visible").addEventListener("change", (event) => window.Plotly.restyle(document.querySelector("#investment-chart"), { visible: event.currentTarget.checked }, [0]));
+    document.querySelector("#strategy-line-visible").addEventListener("change", (event) => {
+      result_visibility.A = event.currentTarget.checked;
+      window.Plotly.restyle(document.querySelector("#investment-chart"), { visible: event.currentTarget.checked }, [0]);
+      save_state();
+    });
+    document.querySelector("#strategy-b-line-visible").addEventListener("change", (event) => {
+      result_visibility.B = event.currentTarget.checked;
+      window.Plotly.restyle(document.querySelector("#investment-chart"), { visible: event.currentTarget.checked }, [1]);
+      save_state();
+    });
+    document.querySelector("#transaction-tab-a").addEventListener("click", () => { active_transaction_role = "A"; if (current_experiment) render_transactions(current_experiment.runs); else if (unsaved_output) render_transactions(unsaved_output.result.runs); });
+    document.querySelector("#transaction-tab-b").addEventListener("click", () => { active_transaction_role = "B"; if (current_experiment) render_transactions(current_experiment.runs); else if (unsaved_output) render_transactions(unsaved_output.result.runs); });
     document.querySelector("#rename-cancel").addEventListener("click", () => selectors.rename_dialog.close());
     document.querySelector("#rename-confirm").addEventListener("click", () => void confirm_rename());
     selectors.rename_dialog.addEventListener("cancel", (event) => event.preventDefault());
